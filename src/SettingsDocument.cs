@@ -1,0 +1,882 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using FileChanger;
+
+namespace ModManager;
+
+// settings.txt as the mod manager sees it:
+//
+//   #-------------------------CUSTOM DYES-------------------------    category header
+//   #MEDIUM GRAY -> MATTE DARK GRAY CUSTOM : extra note              mod title  (" : " starts the note)
+//   replacenode dynamic.garmenthue.garmenthue_dye_h43_p x.node       directive (on)
+//   ;replacenode ...                                                 directive (off)
+//
+// A mod is a title plus every line after it up to the next title or header; blank lines do not
+// end it. Directives with no title above them become an UNTITLED mod. The patch itself never
+// looks at any of this: BuildConfig reads the raw lines exactly the way the File Changer does.
+
+enum LineKind { Blank, Header, Separator, Title, Comment, Directive, Disabled, Inert }
+
+sealed class SLine
+{
+	public int Index;
+	public string Raw;
+	public LineKind Kind;
+	public string Verb = "", Target = "", File = "";
+	public bool IsDirective => Kind is LineKind.Directive or LineKind.Disabled;
+	public bool Active => Kind == LineKind.Directive;
+	public ModEntry Mod;
+
+	// filled by the document
+	public bool FileMissing;
+	public int ShadowedBy = -1;           // index of the earlier active line that wins this target
+	public bool ShadowedByOtherMod;       // ... and that line belongs to a different mod
+	public SettingsIssueKind? Issue;
+}
+
+sealed class ModCategory
+{
+	public string Name = "";
+	public int HeaderIndex = -1;          // -1: lines above the first header
+	public int End;                       // exclusive
+	public readonly List<ModEntry> Mods = new();
+	public bool Implicit => HeaderIndex < 0;
+	public string Key => Implicit ? "\u0000TOP" : Name;
+	public string DisplayName => Implicit ? "TOP OF FILE" : Name;
+	public IEnumerable<ModEntry> RealMods => Mods.Where(m => !m.IsNote);
+}
+
+enum ModState { On, Off, Partial, Note }
+
+sealed class ModEntry
+{
+	public ModCategory Category;
+	public int TitleIndex = -1;
+	public string Title = "", Note = "";
+	public int Start, End;                // [Start, End) lines owned by the mod
+	public readonly List<SLine> Directives = new();
+	public readonly List<SLine> Extra = new();   // comment / inert lines inside the block
+	public string Key = "";
+
+	public bool Untitled => TitleIndex < 0;
+	// locked: always on. Stored as a "## MOD MANAGER: LOCKED" comment inside the mod's block, so it moves,
+	// renames and undoes with the mod; the File Changer ignores ## lines.
+	public bool Locked => !IsNote && Extra.Any(l => SettingsDocument.IsLockLine(l.Raw));
+	public bool IsNote => Directives.Count == 0;
+	public int ActiveCount => Directives.Count(d => d.Active);
+	public int Missing => Directives.Count(d => d.Active && d.FileMissing);
+	public int Shadowed => Directives.Count(d => d.Active && d.ShadowedByOtherMod);
+	public int Flagged => Directives.Count(d => d.Active && d.Issue != null);
+
+	public ModState State
+	{
+		get
+		{
+			if (IsNote) return ModState.Note;
+			int on = ActiveCount;
+			return on == 0 ? ModState.Off : on == Directives.Count ? ModState.On : ModState.Partial;
+		}
+	}
+
+	public string DisplayTitle
+	{
+		get
+		{
+			if (!Untitled) return Title.Length > 0 ? Title : "(blank title)";
+			var first = Directives.FirstOrDefault();
+			string what = first == null ? "" : Path.GetFileName(first.File.Length > 0 ? first.File : first.Target);
+			return "UNTITLED  ·  " + what + (Directives.Count > 1 ? $"  +{Directives.Count - 1}" : "");
+		}
+	}
+}
+
+sealed class SettingsConflictException : Exception
+{
+	public SettingsConflictException() : base("settings.txt was changed on disk by something else. It has been reloaded - please try again.") { }
+}
+
+sealed class SettingsDocument
+{
+	public static readonly string[] Verbs = { "replace", "replacehash", "replacenode", "replacewem" };
+	static readonly Regex HeaderRx = new(@"^(#\s*-{3,})(.*?)(-{3,}\s*)$", RegexOptions.Compiled);
+
+	public string Path { get; }
+	public List<string> Raw { get; private set; } = new();
+	public SLine[] Lines { get; private set; } = Array.Empty<SLine>();
+	public List<ModCategory> Categories { get; } = new();
+
+	// how the file was written, so a save changes nothing but the edited lines
+	Encoding encoding = new UTF8Encoding(false);
+	string newline = "\r\n";
+	bool trailingNewline = true;
+	string loadedText;
+	bool backedUpThisSession;
+
+	readonly HashSet<string> filesPresent = new(StringComparer.OrdinalIgnoreCase);
+
+	public SettingsDocument(string path) { Path = path; }
+
+	// ---- load ----------------------------------------------------------------------------------
+
+	public void Load()
+	{
+		if (!System.IO.File.Exists(Path)) System.IO.File.WriteAllText(Path, "");
+		byte[] bytes = ReadShared(Path);
+		bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+		string text;
+		try
+		{
+			// strict: a settings.txt saved as ANSI must not be "repaired" into U+FFFD on save
+			text = new UTF8Encoding(bom, throwOnInvalidBytes: true).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+			encoding = new UTF8Encoding(bom);
+		}
+		catch (DecoderFallbackException)
+		{
+			text = Encoding.Latin1.GetString(bytes);
+			encoding = Encoding.Latin1;
+		}
+		loadedText = text;
+		newline = text.Contains("\r\n") ? "\r\n" : text.Contains('\n') ? "\n" : "\r\n";
+		trailingNewline = text.Length == 0 || text.EndsWith("\n");
+
+		var lines = text.Replace("\r\n", "\n").Split('\n').ToList();
+		if (trailingNewline && lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+		Raw = lines;
+		ScanFilesFolder();
+		Reparse();
+	}
+
+	static byte[] ReadShared(string path)
+	{
+		for (int attempt = 0; ; attempt++)
+		{
+			try
+			{
+				using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+				using var ms = new MemoryStream();
+				fs.CopyTo(ms);
+				return ms.ToArray();
+			}
+			catch (IOException) when (attempt < 5) { System.Threading.Thread.Sleep(80); }
+			catch (UnauthorizedAccessException) when (attempt < 5) { System.Threading.Thread.Sleep(80); }
+		}
+	}
+
+	public void ScanFilesFolder()
+	{
+		filesPresent.Clear();
+		try
+		{
+			if (Directory.Exists(AppPaths.FilesPath))
+				foreach (string f in Directory.EnumerateFiles(AppPaths.FilesPath, "*", SearchOption.TopDirectoryOnly))
+					filesPresent.Add(System.IO.Path.GetFileName(f));
+		}
+		catch { }
+	}
+
+	// the File Changer opens Path.Combine("files", token), so "voice_swap/amity/x.acb" is a subfolder
+	public bool FileExists(string name)
+	{
+		if (name.IndexOfAny(new[] { '/', '\\' }) < 0) return filesPresent.Contains(name);
+		try { return System.IO.File.Exists(System.IO.Path.Combine(AppPaths.FilesPath, name)); }
+		catch { return false; }
+	}
+
+	// ---- parse ---------------------------------------------------------------------------------
+
+	public static SLine Classify(string raw, int index)
+	{
+		var l = new SLine { Index = index, Raw = raw };
+		string t = raw.Trim();
+		if (t.Length == 0) { l.Kind = LineKind.Blank; return l; }
+
+		if (raw.StartsWith("#"))
+		{
+			var m = HeaderRx.Match(raw.TrimEnd());
+			if (m.Success)
+			{
+				string name = m.Groups[2].Value.Trim().Trim('-').Trim();
+				l.Kind = name.Length == 0 ? LineKind.Separator : LineKind.Header;
+				l.Target = name;
+				return l;
+			}
+			string body = raw.Substring(1);
+			if (raw.StartsWith("##") || body.Trim().Length == 0 || StartsWithVerb(body.TrimStart()))
+			{
+				l.Kind = LineKind.Comment;    // "##..." or a commented-out example directive
+				return l;
+			}
+			l.Kind = LineKind.Title;
+			return l;
+		}
+
+		if (raw.StartsWith(";"))
+		{
+			string rest = raw.TrimStart(';').TrimStart();
+			if (StartsWithVerb(rest)) { l.Kind = LineKind.Disabled; FillDirective(l, rest); }
+			else l.Kind = LineKind.Inert;
+			return l;
+		}
+
+		// same test the File Changer uses: first space-separated token, lower-cased
+		if (Verbs.Contains(raw.Split(' ')[0].ToLowerInvariant())) { l.Kind = LineKind.Directive; FillDirective(l, raw); }
+		else l.Kind = LineKind.Inert;
+		return l;
+	}
+
+	static bool StartsWithVerb(string s)
+	{
+		string first = s.Split(' ')[0].ToLowerInvariant();
+		return Verbs.Contains(first);
+	}
+
+	static void FillDirective(SLine l, string text)
+	{
+		string[] tok = text.Split(' ');
+		l.Verb = tok[0].ToLowerInvariant();
+		l.Target = tok.Length > 1 ? tok[1] : "";
+		l.File = tok.Length > 2 ? tok[2] : "";
+	}
+
+	public static (string title, string note) SplitTitle(string raw)
+	{
+		string text = raw.Substring(1).Trim();
+		int i = text.IndexOf(" : ", StringComparison.Ordinal);
+		return i < 0 ? (text, "") : (text.Substring(0, i).TrimEnd(), text.Substring(i + 3).Trim());
+	}
+
+	public void Reparse()
+	{
+		var lines = new SLine[Raw.Count];
+		for (int i = 0; i < Raw.Count; i++) lines[i] = Classify(Raw[i], i);
+		Lines = lines;
+
+		Categories.Clear();
+		var cat = new ModCategory { HeaderIndex = -1 };
+		Categories.Add(cat);
+		ModEntry cur = null;
+		int prevNonBlank = -1;
+
+		void Attach(SLine l) { l.Mod = cur; cur.End = l.Index + 1; }
+
+		foreach (var l in lines)
+		{
+			switch (l.Kind)
+			{
+				case LineKind.Header:
+					cat.End = l.Index;
+					cat = new ModCategory { Name = l.Target, HeaderIndex = l.Index };
+					Categories.Add(cat);
+					cur = null;
+					break;
+
+				case LineKind.Title:
+					// consecutive comment lines before any directive read as one multi-line title
+					if (cur != null && !cur.Untitled && cur.IsNote && prevNonBlank == l.Index - 1 && cur.End == l.Index)
+					{
+						cur.Extra.Add(l);
+						Attach(l);
+						break;
+					}
+					var (title, note) = SplitTitle(l.Raw);
+					cur = new ModEntry { Category = cat, TitleIndex = l.Index, Title = title, Note = note, Start = l.Index };
+					cat.Mods.Add(cur);
+					Attach(l);
+					break;
+
+				case LineKind.Directive:
+				case LineKind.Disabled:
+					if (cur == null)
+					{
+						cur = new ModEntry { Category = cat, Start = l.Index };
+						cat.Mods.Add(cur);
+					}
+					cur.Directives.Add(l);
+					Attach(l);
+					break;
+
+				case LineKind.Comment:
+				case LineKind.Inert:
+					if (cur != null) { cur.Extra.Add(l); Attach(l); }
+					break;
+			}
+			if (l.Kind != LineKind.Blank) prevNonBlank = l.Index;
+		}
+		cat.End = lines.Length;
+
+		// drop an empty implicit top section
+		if (Categories[0].Mods.Count == 0) Categories.RemoveAt(0);
+
+		// stable keys so the tree can keep its selection across reloads
+		foreach (var c in Categories)
+		{
+			var seen = new Dictionary<string, int>();
+			foreach (var m in c.Mods)
+			{
+				string baseKey = m.Untitled ? "@" + (m.Directives.FirstOrDefault()?.Raw.TrimStart(';') ?? "") : m.Title;
+				seen[baseKey] = seen.TryGetValue(baseKey, out int n) ? n + 1 : 0;
+				m.Key = c.Key + "\u0001" + baseKey + "\u0001" + seen[baseKey];
+			}
+		}
+
+		Analyse();
+	}
+
+	// missing replacement files, extension problems and first-wins shadowing
+	void Analyse()
+	{
+		var winner = new Dictionary<string, int>();
+		foreach (var l in Lines)
+		{
+			if (!l.IsDirective) continue;
+
+			bool needsFile = !(l.Verb == "replacewem" && FileReplacer.TryParseWemId(l.File, out _));
+			l.FileMissing = l.File.Length == 0 || (needsFile && !FileExists(l.File));
+			if (l.File.Length == 0) l.Issue = SettingsIssueKind.MissingReplacement;
+			else if (l.Verb == "replace" && !SettingsValidator.HasExtension(l.Target)) l.Issue = SettingsIssueKind.MissingExtension;
+
+			if (!l.Active) continue;
+			string key = TargetKey(l);
+			if (winner.TryGetValue(key, out int first))
+			{
+				l.ShadowedBy = first;
+				l.ShadowedByOtherMod = Lines[first].Mod != l.Mod;
+			}
+			else winner[key] = l.Index;
+		}
+	}
+
+	// what the File Changer keys "first line wins" on
+	public static string TargetKey(SLine l) => l.Verb switch
+	{
+		"replacehash" => "h:" + l.Target.ToLowerInvariant(),
+		"replacenode" => "n:" + l.Target,
+		"replacewem" => "w:" + l.Target,
+		_ => "r:" + l.Target,
+	};
+
+	// target -> the line that actually gets applied
+	public Dictionary<string, string> Winners()
+	{
+		var w = new Dictionary<string, string>();
+		foreach (var l in Lines)
+			if (l.Active && !w.ContainsKey(TargetKey(l))) w[TargetKey(l)] = l.Raw.Trim();
+		return w;
+	}
+
+	public int WinnerChanges(Dictionary<string, string> before)
+	{
+		var after = Winners();
+		return before.Count(kv => !after.TryGetValue(kv.Key, out var a) || a != kv.Value) + after.Keys.Count(k => !before.ContainsKey(k));
+	}
+
+	public void ReplaceAll(List<string> lines)
+	{
+		Raw = new List<string>(lines);
+		Reparse();
+	}
+
+	public IEnumerable<ModEntry> AllMods => Categories.SelectMany(c => c.Mods);
+	public ModCategory FindCategory(string key) => Categories.FirstOrDefault(c => c.Key == key);
+	public ModEntry FindMod(string key) => AllMods.FirstOrDefault(m => m.Key == key);
+
+	// ---- the File Changer's own parse, for patching -------------------------------------------
+
+	// Line for line the PM branch's GUI.ParseSettings: same verbs, same first-wins, same flags.
+	public Config BuildConfig(AppOptions options, ILogger logger, List<SettingsIssue> issues, Dictionary<int, SettingsIssueKind> flagged)
+	{
+		const string FILES_DIR = "files";
+		var config = new Config();
+		for (int index = 0; index < Raw.Count; index++)
+		{
+			string rawLine = Raw[index];
+			string[] currentLine = rawLine.Split(' ');
+			string replaceOp = currentLine[0].ToLower();
+
+			if (SettingsValidator.IsMissingReplacement(currentLine))
+			{
+				flagged[index] = SettingsIssueKind.MissingReplacement;
+				issues.Add(new SettingsIssue { kind = SettingsIssueKind.MissingReplacement, lineIndex = index, rawLine = rawLine, gamePath = currentLine.Length > 1 ? currentLine[1] : "" });
+				continue;
+			}
+			if (currentLine.Length < 3) continue;
+
+			try
+			{
+				switch (replaceOp)
+				{
+					case "replace":
+						if (!config.changeList.ContainsKey(currentLine[1]))
+							config.changeList.Add(currentLine[1], System.IO.Path.Combine(FILES_DIR, currentLine[2]));
+						config.lineNumberByGamePath[currentLine[1]] = index + 1;
+						if (options.checkExtensions && !SettingsValidator.HasExtension(currentLine[1]))
+						{
+							flagged[index] = SettingsIssueKind.MissingExtension;
+							issues.Add(new SettingsIssue { kind = SettingsIssueKind.MissingExtension, lineIndex = index, rawLine = rawLine, gamePath = currentLine[1], replacementFile = currentLine[2] });
+						}
+						break;
+					case "replacehash":
+						var parts = currentLine[1].Split("_");
+						ulong hash = Convert.ToUInt32(parts[0], 16) | ((ulong)Convert.ToUInt32(parts[1], 16) << 32);
+						if (!config.hashChangeList.ContainsKey(hash))
+							config.hashChangeList.Add(hash, System.IO.Path.Combine(FILES_DIR, currentLine[2]));
+						config.lineNumberByHash[hash] = index + 1;
+						break;
+					case "replacenode":
+						if (!config.nodeChangeList.ContainsKey(currentLine[1]))
+							config.nodeChangeList.Add(currentLine[1], System.IO.Path.Combine(FILES_DIR, currentLine[2]));
+						break;
+					case "replacewem":
+						if (!FileReplacer.TryParseWemId(currentLine[1], out uint wemId))
+						{
+							logger.Warning("settings.txt line " + (index + 1) + ": \"" + currentLine[1] + "\" is not a WEM id (expected a number like 123456789)");
+							break;
+						}
+						if (!config.wemChangeList.ContainsKey(wemId))
+							config.wemChangeList.Add(wemId, System.IO.Path.Combine(FILES_DIR, currentLine[2]));
+						config.lineNumberByWem[wemId] = index + 1;
+						break;
+				}
+			}
+			catch (Exception ex)
+			{
+				logger.Warning("settings.txt line " + (index + 1) + " could not be read: " + ex.Message);
+			}
+		}
+		return config;
+	}
+
+	// ---- save ------------------------------------------------------------------------------------
+
+	public void Save()
+	{
+		// refuse to clobber an edit made in Notepad (or by the File Changer) since we loaded
+		string disk;
+		try
+		{
+			byte[] bytes = ReadShared(Path);
+			int skip = encoding is UTF8Encoding && bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+			disk = encoding.GetString(bytes, skip, bytes.Length - skip);
+		}
+		catch (Exception ex) { throw new IOException("Could not re-read settings.txt before saving: " + ex.Message, ex); }
+		if (disk != loadedText) throw new SettingsConflictException();
+
+		if (!backedUpThisSession)
+		{
+			BackupNow();
+			backedUpThisSession = true;
+		}
+
+		string text = string.Join(newline, Raw) + (trailingNewline && Raw.Count > 0 ? newline : "");
+		for (int attempt = 0; ; attempt++)
+		{
+			try
+			{
+				System.IO.File.WriteAllText(Path, text, encoding);
+				break;
+			}
+			catch (IOException) when (attempt < 5) { System.Threading.Thread.Sleep(100); }
+		}
+		loadedText = text;
+	}
+
+	public string BackupNow()
+	{
+		string dir = AppPaths.Data("settings_backups");
+		Directory.CreateDirectory(dir);
+		string dest = System.IO.Path.Combine(dir, "settings_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+		System.IO.File.Copy(Path, dest, overwrite: true);
+		// keep the newest 25 of our own backups; nothing else in that folder is ever touched
+		foreach (var old in new DirectoryInfo(dir).GetFiles("settings_*.txt").OrderByDescending(f => f.Name).Skip(25))
+			try { old.Delete(); } catch { }
+		return dest;
+	}
+
+	// ---- edits (in memory; the caller saves) ------------------------------------------------------
+
+	public static string CleanTitle(string s)
+	{
+		s = (s ?? "").Replace("\r", " ").Replace("\n", " ").Trim().TrimStart('#', ';').Trim();
+		// " : " is the note separator, so it cannot appear inside a title
+		while (s.Contains(" : ")) s = s.Replace(" : ", ": ");
+		if (s.EndsWith(" :")) s = s[..^2];
+		if (s.StartsWith("-")) s = s.TrimStart('-').Trim();
+		if (StartsWithVerb(s)) s = "- " + s;   // would otherwise read as a commented directive
+		return s;
+	}
+
+	public static string CleanNote(string s) => (s ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+
+	static string TitleLine(string title, string note) => "#" + title + (note.Length > 0 ? " : " + note : "");
+
+	public void SetTitle(ModEntry mod, string title, string note)
+	{
+		title = CleanTitle(title);
+		note = CleanNote(note);
+		if (title.Length == 0) title = CleanTitle(mod.DisplayTitle.Replace("·", "-"));
+		if (mod.Untitled) Raw.Insert(mod.Start, TitleLine(title, note));
+		else Raw[mod.TitleIndex] = TitleLine(title, note);
+		Reparse();
+	}
+
+	public void RenameCategory(ModCategory cat, string name)
+	{
+		name = CleanTitle(name).Trim('-').Trim();
+		if (name.Length == 0 || cat.Implicit) return;
+		var m = HeaderRx.Match(Raw[cat.HeaderIndex].TrimEnd());
+		Raw[cat.HeaderIndex] = m.Success ? m.Groups[1].Value + name + m.Groups[3].Value : HeaderLine(name);
+		Reparse();
+	}
+
+	static string HeaderLine(string name) => "#" + new string('-', 72) + name + new string('-', 72);
+
+	public void AddCategory(string name)
+	{
+		name = CleanTitle(name).Trim('-').Trim();
+		if (name.Length == 0) return;
+		// before a closing all-dash line if the file ends with one
+		int at = Raw.Count;
+		int last = LastNonBlank(0, Raw.Count);
+		if (last >= 0 && Lines[last].Kind == LineKind.Separator) at = last;
+		Raw.InsertRange(at, new[] { "", "", HeaderLine(name), "", "" });
+		Reparse();
+	}
+
+	int LastNonBlank(int from, int to)
+	{
+		for (int i = to - 1; i >= from; i--)
+			if (Raw[i].Trim().Length > 0) return i;
+		return -1;
+	}
+
+	// just after the last line with content in the category
+	int InsertPoint(ModCategory cat)
+	{
+		int from = cat.Implicit ? 0 : cat.HeaderIndex + 1;
+		int last = LastNonBlank(from, cat.End);
+		if (last >= 0 && Lines[last].Kind == LineKind.Separator && cat.End == Raw.Count)
+			last = LastNonBlank(from, last);
+		return last < 0 ? from : last + 1;
+	}
+
+	public void InsertMod(ModCategory cat, string title, string note, IList<string> lines)
+	{
+		int at = InsertPoint(cat);
+		var block = new List<string> { "", "", TitleLine(CleanTitle(title), CleanNote(note)) };
+		block.AddRange(lines);
+		// keep a gap before whatever follows (usually the next header)
+		if (at < Raw.Count && Raw[at].Trim().Length > 0) block.AddRange(new[] { "", "" });
+		Raw.InsertRange(at, block);
+		Reparse();
+	}
+
+	// several mods in one write (one reparse), in order, at the end of the category
+	public void InsertMods(ModCategory cat, IList<(string Title, string Note, List<string> Lines)> mods)
+	{
+		int at = InsertPoint(cat);
+		var block = new List<string>();
+		foreach (var (title, note, lines) in mods)
+		{
+			block.AddRange(new[] { "", "", TitleLine(CleanTitle(title), CleanNote(note)) });
+			block.AddRange(lines);
+		}
+		if (at < Raw.Count && Raw[at].Trim().Length > 0) block.AddRange(new[] { "", "" });
+		Raw.InsertRange(at, block);
+		Reparse();
+	}
+
+	public void RemoveMod(ModEntry mod)
+	{
+		Raw.RemoveRange(mod.Start, mod.End - mod.Start);
+		CollapseBlanks(mod.Start);
+		Reparse();
+	}
+
+	public void MoveMod(ModEntry mod, string targetCategoryKey) => MoveModTo(mod.Key, targetCategoryKey, int.MaxValue);
+
+	public void RemoveCategory(ModCategory cat)
+	{
+		if (cat.Implicit) return;
+		int end = Math.Min(cat.End, FooterStart());
+		Raw.RemoveRange(cat.HeaderIndex, end - cat.HeaderIndex);
+		CollapseBlanks(Math.Min(cat.HeaderIndex, Raw.Count));
+		Reparse();
+	}
+
+	// ---- reorganising: the file as categories of mod blocks -------------------------------------
+
+	sealed class ModSeg { public string Key, PrevKey; public ModEntry Mod; public List<string> Lines; public bool Moved; }
+	sealed class CatSeg { public string Key, Name; public bool Implicit, Moved; public List<string> Head = new(), Tail = new(); public List<ModSeg> Mods = new(); }
+
+	// a closing all-dash line at the very end belongs to the file, not to the last category
+	int FooterStart()
+	{
+		int last = LastNonBlank(0, Raw.Count);
+		return last >= 0 && Lines[last].Kind == LineKind.Separator ? last : Raw.Count;
+	}
+
+	(List<string> prefix, List<CatSeg> cats, List<string> footer) Segment()
+	{
+		int footerStart = FooterStart();
+		var cats = new List<CatSeg>();
+		int first = Categories.Count == 0 ? footerStart : Categories[0].Implicit ? 0 : Categories[0].HeaderIndex;
+		var prefix = Raw.GetRange(0, Math.Min(first, footerStart));
+		foreach (var c in Categories)
+		{
+			int start = c.Implicit ? 0 : c.HeaderIndex;
+			int end = Math.Max(start, Math.Min(c.End, footerStart));
+			var seg = new CatSeg { Key = c.Key, Name = c.Name, Implicit = c.Implicit };
+			int firstMod = c.Mods.Count > 0 ? c.Mods[0].Start : end;
+			seg.Head.AddRange(Raw.GetRange(start, firstMod - start));
+			for (int i = 0; i < c.Mods.Count; i++)
+			{
+				var m = c.Mods[i];
+				int to = i + 1 < c.Mods.Count ? c.Mods[i + 1].Start : m.End;
+				seg.Mods.Add(new ModSeg { Key = m.Key, Mod = m, Lines = Raw.GetRange(m.Start, to - m.Start), PrevKey = i > 0 ? c.Mods[i - 1].Key : null });
+			}
+			int tailFrom = c.Mods.Count > 0 ? c.Mods[^1].End : end;
+			if (end > tailFrom) seg.Tail.AddRange(Raw.GetRange(tailFrom, end - tailFrom));
+			cats.Add(seg);
+		}
+		return (prefix, cats, Raw.GetRange(footerStart, Raw.Count - footerStart));
+	}
+
+	void Emit(List<string> prefix, List<CatSeg> cats, List<string> footer)
+	{
+		var o = new List<string>(Raw.Count + 64);
+		void Gap(int n)
+		{
+			if (o.Count == 0) return;
+			int have = 0;
+			for (int i = o.Count - 1; i >= 0 && o[i].Trim().Length == 0; i--) have++;
+			for (; have < n; have++) o.Add("");
+		}
+		bool LastHasText() => o.Count > 0 && o[^1].Trim().Length > 0;
+
+		o.AddRange(prefix);
+		foreach (var c in cats)
+		{
+			if (c.Moved || LastHasText()) Gap(2);
+			o.AddRange(c.Head);
+			for (int i = 0; i < c.Mods.Count; i++)
+			{
+				var m = c.Mods[i];
+				var lines = m.Lines;
+				string prev = i > 0 ? c.Mods[i - 1].Key : null;
+				// an untitled block glues onto whatever mod ends up above it, so it gets a title
+				bool needsTitle = m.Mod.Untitled && !m.Mod.IsNote && (m.Moved || prev != m.PrevKey) && i > 0;
+				if (m.Moved || needsTitle)
+				{
+					lines = new List<string>(lines);
+					while (lines.Count > 0 && lines[^1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+					if (m.Mod.Untitled && (needsTitle || m.Moved)) lines.Insert(0, TitleLine(CleanTitle(m.Mod.DisplayTitle.Replace("·", "-")), ""));
+					if (LastHasText() || i > 0) Gap(2);
+				}
+				else if (LastHasText()) Gap(1);
+				o.AddRange(lines);
+				if ((m.Moved || needsTitle) && i + 1 < c.Mods.Count) Gap(2);
+			}
+			o.AddRange(c.Tail);
+		}
+		if (footer.Count > 0)
+		{
+			if (LastHasText()) Gap(2);
+			o.AddRange(footer);
+		}
+		Raw = o;
+		Reparse();
+	}
+
+	// index = position in the target category's current mod list to insert before (int.MaxValue = end)
+	public bool MoveModTo(string modKey, string categoryKey, int index)
+	{
+		var (prefix, cats, footer) = Segment();
+		var src = cats.FirstOrDefault(c => c.Mods.Any(m => m.Key == modKey)) ?? throw new InvalidOperationException("mod not found");
+		var dst = cats.FirstOrDefault(c => c.Key == categoryKey) ?? throw new InvalidOperationException("category not found");
+		var seg = src.Mods.First(m => m.Key == modKey);
+		int old = src.Mods.IndexOf(seg);
+		src.Mods.RemoveAt(old);
+		if (dst == src && index > old) index--;
+		index = Math.Clamp(index, 0, dst.Mods.Count);
+		if (dst == src && index == old) return false;
+		seg.Moved = true;
+		dst.Mods.Insert(index, seg);
+		Emit(prefix, cats, footer);
+		return true;
+	}
+
+	// index = position in Categories to insert before; the TOP OF FILE section always stays first
+	public bool MoveCategory(string categoryKey, int index)
+	{
+		var (prefix, cats, footer) = Segment();
+		var seg = cats.FirstOrDefault(c => c.Key == categoryKey);
+		if (seg == null || seg.Implicit) return false;
+		int old = cats.IndexOf(seg);
+		cats.RemoveAt(old);
+		if (index > old) index--;
+		index = Math.Clamp(index, cats.Count > 0 && cats[0].Implicit ? 1 : 0, cats.Count);
+		if (index == old) return false;
+		seg.Moved = true;
+		cats.Insert(index, seg);
+		Emit(prefix, cats, footer);
+		return true;
+	}
+
+	public enum SortMode { Everything, Categories, Mods, EverythingDescending }
+
+	// A-Z by title. TOP OF FILE stays first and keepLastKey (BROKEN) stays last; ties keep their order.
+	public int Sort(SortMode mode, string keepLastKey)
+	{
+		var (prefix, cats, footer) = Segment();
+		bool desc = mode == SortMode.EverythingDescending;
+		var cmp = StringComparer.Create(CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreSymbols);
+		int changed = 0;
+		if (mode != SortMode.Categories)
+		{
+			foreach (var c in cats.Where(c => !c.Implicit))
+			{
+				var sorted = desc ? c.Mods.OrderByDescending(m => m.Mod.DisplayTitle, cmp).ToList() : c.Mods.OrderBy(m => m.Mod.DisplayTitle, cmp).ToList();
+				for (int i = 0; i < sorted.Count; i++)
+					if (sorted[i] != c.Mods[i]) { sorted[i].Moved = true; changed++; }
+				c.Mods.Clear();
+				c.Mods.AddRange(sorted);
+			}
+		}
+		if (mode != SortMode.Mods)
+		{
+			var fixedFirst = cats.Where(c => c.Implicit).ToList();
+			var fixedLast = cats.Where(c => c.Key == keepLastKey).ToList();
+			var middle = cats.Except(fixedFirst).Except(fixedLast);
+			var sorted = fixedFirst.Concat(desc ? middle.OrderByDescending(c => c.Name, cmp) : middle.OrderBy(c => c.Name, cmp)).Concat(fixedLast).ToList();
+			for (int i = 0; i < sorted.Count; i++)
+				if (sorted[i] != cats[i]) { sorted[i].Moved = true; changed++; }
+			cats = sorted;
+		}
+		if (changed > 0) Emit(prefix, cats, footer);
+		return changed;
+	}
+
+	void CollapseBlanks(int around)
+	{
+		int s = around, e = around;
+		while (s > 0 && Raw[s - 1].Trim().Length == 0) s--;
+		while (e < Raw.Count && Raw[e].Trim().Length == 0) e++;
+		int extra = (e - s) - 3;
+		if (extra > 0) Raw.RemoveRange(s, extra);
+	}
+
+	// ---- lock (always on) -----------------------------------------------------------------------
+
+	public const string LockLine = "## MOD MANAGER: LOCKED - this mod always stays on";
+
+	public static bool IsLockLine(string raw) =>
+		raw != null && raw.TrimStart().StartsWith("## MOD MANAGER: LOCKED", StringComparison.OrdinalIgnoreCase);
+
+	// Lock also switches the mod on. Returns false when nothing changed.
+	public bool SetLocked(ModEntry mod, bool locked)
+	{
+		if (mod.IsNote || mod.Locked == locked) return false;
+		if (locked)
+		{
+			int at = mod.Untitled ? mod.Directives[0].Index + 1 : mod.TitleIndex + 1;
+			Raw.Insert(at, LockLine);
+			Reparse();
+			var again = FindMod(mod.Key) ?? AllMods.FirstOrDefault(m => m.Start == mod.Start);
+			if (again != null && again.State == ModState.Off) SetModActive(again, true);
+		}
+		else
+		{
+			for (int i = Math.Min(mod.End, Raw.Count) - 1; i >= mod.Start; i--)
+				if (IsLockLine(Raw[i])) Raw.RemoveAt(i);
+			Reparse();
+		}
+		return true;
+	}
+
+	// Switches every locked mod that is off back on; returns their titles.
+	public List<string> ReEnableLocked()
+	{
+		var titles = new List<string>();
+		foreach (string key in AllMods.Where(m => m.Locked && m.State == ModState.Off).Select(m => m.Key).ToList())
+		{
+			var m = FindMod(key);
+			if (m == null || m.State != ModState.Off) continue;
+			if (SetModActive(m, true) > 0) titles.Add(m.DisplayTitle);
+		}
+		return titles;
+	}
+
+	// ;-prefix / un-prefix directive lines. Returns how many changed.
+	public int SetLineActive(SLine line, bool active)
+	{
+		if (!line.IsDirective || line.Active == active) return 0;
+		Raw[line.Index] = active ? Raw[line.Index].TrimStart(';').TrimStart() : ";" + Raw[line.Index];
+		return 1;
+	}
+
+	// ---- enable / disable a whole mod, remembering which lines were on ---------------------------
+
+	static readonly string MemoryFile = AppPaths.Data("toggle_memory.json");
+	Dictionary<string, List<string>> memory;
+
+	Dictionary<string, List<string>> Memory
+	{
+		get
+		{
+			if (memory != null) return memory;
+			try { memory = System.IO.File.Exists(MemoryFile) ? JsonSerializer.Deserialize<Dictionary<string, List<string>>>(System.IO.File.ReadAllText(MemoryFile)) : null; }
+			catch { memory = null; }
+			return memory ??= new();
+		}
+	}
+
+	void SaveMemory()
+	{
+		try { System.IO.File.WriteAllText(MemoryFile, JsonSerializer.Serialize(Memory)); } catch { }
+	}
+
+	static string MemKey(ModEntry m) => m.Category.Key + "\u0001" + (m.Untitled ? m.Key : m.Title);
+
+	public int SetModActive(ModEntry mod, bool active)
+	{
+		int changed = 0;
+		if (!active)
+		{
+			var on = mod.Directives.Where(d => d.Active).Select(d => d.Raw).ToList();
+			if (on.Count == 0) return 0;
+			// alternatives (several lines for one target, only one on) come back the same way
+			if (on.Count < mod.Directives.Count) Memory[MemKey(mod)] = on;
+			else Memory.Remove(MemKey(mod));
+			SaveMemory();
+			foreach (var d in mod.Directives) changed += SetLineActive(d, false);
+		}
+		else
+		{
+			var disabled = mod.Directives.Where(d => !d.Active).ToList();
+			if (disabled.Count == 0) return 0;
+			if (Memory.TryGetValue(MemKey(mod), out var remembered))
+			{
+				foreach (var d in disabled)
+					if (remembered.Contains(d.Raw.TrimStart(';').TrimStart())) changed += SetLineActive(d, true);
+				Memory.Remove(MemKey(mod));
+				SaveMemory();
+			}
+			if (changed == 0)
+			{
+				// nothing remembered: turn lines on, but only the first line per target, since the
+				// File Changer only ever applies the first one anyway
+				var targets = new HashSet<string>(mod.Directives.Where(d => d.Active).Select(d => d.Verb + " " + d.Target));
+				foreach (var d in mod.Directives)
+					if (!d.Active && targets.Add(d.Verb + " " + d.Target)) changed += SetLineActive(d, true);
+			}
+		}
+		if (changed > 0) Reparse();
+		return changed;
+	}
+}

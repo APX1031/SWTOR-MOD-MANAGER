@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SWTOR Mod Manager (public build).
+       Build:  dotnet build -c Release        ->  bin\Release\net9.0-windows\SWTORModManager.exe -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>ModManager</RootNamespace>
+    <AssemblyName>SWTORModManager</AssemblyName>
+    <ApplicationIcon>Resources\modmanager_public.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <BaseOutputPath>..\bin\</BaseOutputPath>
+    <DebugType>embedded</DebugType>
+    <DefineConstants>$(DefineConstants);PUBLIC_BUILD</DefineConstants>
+
+    <Product>SWTOR Mod Manager</Product>
+    <AssemblyTitle>SWTOR Mod Manager</AssemblyTitle>
+    <Company>SWTOR Mod Manager</Company>
+    <Copyright></Copyright>
+    <Version>1.0.6</Version>
+    <InformationalVersion>1.0.6</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <NoWarn>$(NoWarn);1701;1702;IDE1006;WFO1000;CS8632;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <!-- Release runs elevated: the SWTOR launcher runs as administrator, and Windows blocks a normal
+       process from focusing or clicking it. Debug builds skip this so they can be test-run. -->
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- the end-user guides ship next to the exe -->
+    <None Include="..\GETTING STARTED.md" Link="GETTING STARTED.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\FAST SWAP FIRST TIME.md" Link="FAST SWAP FIRST TIME.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\SWEuroRegular.ttf" LogicalName="SWEuroRegular.ttf" />
+    <EmbeddedResource Include="Resources\swtor_logo.png" LogicalName="swtor_logo.png" />
+    <EmbeddedResource Include="Engine\UI\**\*.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.5" />
+  </ItemGroup>
+
+</Project>

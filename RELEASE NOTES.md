@@ -1,0 +1,59 @@
+# SWTOR Mod Manager 1.0.6
+
+> ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
+> things in, and how to avoid breaking your game files.
+
+## What's new in 1.0.6
+
+- **New: lock a mod so it's always on.** Right-click a mod and choose **Lock**, click **Lock** under its
+  details, or press **Ctrl+L**. A padlock appears next to it. A locked mod can't be switched off or removed
+  until you unlock it, and **Disable all** leaves it on. If it's ever found switched off, for example after you
+  replace settings.txt, it's switched back on by itself.
+- **Safer game updates.** The mod manager now remembers which game files it modded. It puts clean copies back
+  before the launcher can see the modded ones: when the manager starts, when the game closes, and when you
+  click **Open launcher**. This stops a launcher update from landing on modded files and breaking them. If no
+  clean copy is available, **Open launcher** asks you what to do.
+- **Restore backup** now skips backups from an older game version, and backups are refreshed after a game
+  update.
+
+## Also in 1.0.5
+
+- **New: share a mod in two clicks.** Right-click any mod and choose **Export as zip (to share)**. The zip holds
+  the mod's settings.txt lines and every file they use, already in the right folders, plus a short
+  **HOW TO INSTALL.txt**. Whoever you send it to just drags it onto their mod manager and clicks **Import**.
+  When the zip is ready, a window opens with it selected.
+- A mod that's switched off is exported switched on. If any of its files are missing, you're told which ones
+  before anything is left out.
+
+## Also in 1.0.4
+
+- **Fixed: "Patching failed … being used by another process".** If another program, such as antivirus, Steam or
+  a backup tool, briefly has a game file open, patching now waits a few seconds for it instead of failing. If
+  the file stays busy, the error names the program using it, and your game files are left unchanged.
+- **Fixed: the game crashing on the first loading screen after clicking PLAY during patching.** If the game is
+  started while patching is still running, patching now stops safely instead of changing files the game is
+  loading. Close the game, patch again, and wait for **FILES PATCHED** before clicking PLAY.
+- **If your game already crashes on the first loading screen:** close the game, choose **Tools ▾ → Fast swap: full
+  launcher check next time**, and open the launcher so it repairs your files. Then patch again.
+
+SWTOR Mod Manager is a simple way to install, organise and apply File Changer–style mods for Star Wars: The Old
+Republic.
+
+**Highlights**
+- **Drag and drop to install.** Drop a mod's .zip or folder onto the window, check it, and click Import.
+- **One-click mod library.** Turn mods on or off one at a time or by category. You can also rename them, add
+  notes, and drag them into any order.
+- **Automatic patching.** Mods are applied as soon as the launcher's PLAY button is ready, and the game can
+  start by itself.
+- **Fast swap.** After the first run, mods load in under a second, and the launcher no longer repairs your game
+  files at every start.
+- **Make and share your own mods** using the free Jedipedia File Reader. Step-by-step instructions are in
+  Getting Started.
+- Saved logins, dark, light and gold themes, backups and a restore option.
+
+**Requirements:** Windows 10 or 11 (64-bit) and the .NET 9 Desktop Runtime (x64). The app runs as administrator.
+
+**Compatibility:** tested on the **SWTOR standalone launcher**. Steam installs are supported, including Fast swap,
+but have had less testing.
+
+Use at your own risk. Modding game files isn't supported by the game's publisher.

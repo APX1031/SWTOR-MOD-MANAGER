@@ -1,0 +1,67 @@
+# SWTOR Mod Manager
+
+A simple way to install, organise and apply File Changer–style mods for Star Wars: The Old Republic.
+
+> ⚠️ **Read [GETTING STARTED.md](GETTING%20STARTED.md) before using the mod manager.** It covers setup, the
+> right order to start things in, and how to avoid breaking your game files.
+
+## Download
+
+**[SWTOR Mod Manager 1.0.6.zip](download/SWTOR%20Mod%20Manager%201.0.6.zip)**: click it, then click the
+download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
+then run `SWTORModManager.exe`.
+
+**Requirements:** Windows 10 or 11 (64-bit) and the
+[.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/9.0). The app runs as administrator.
+
+What's new: see [RELEASE NOTES.md](RELEASE%20NOTES.md).
+
+## Features
+
+- **Drag and drop to install.** Drop a mod's .zip or folder onto the window, check it, and click Import.
+- **One-click mod library.** Turn mods on or off one at a time or by category. Rename them, add notes, drag
+  them into any order, and lock the ones you always want on.
+- **Share your mods.** Right-click a mod and choose **Export as zip** to get a zip anyone can drag onto their
+  own mod manager.
+- **Automatic patching.** Mods are applied as soon as the launcher's PLAY button is ready.
+- **Fast swap.** After the first run, mods load in under a second. See
+  [FAST SWAP FIRST TIME.md](FAST%20SWAP%20FIRST%20TIME.md).
+- **Safer game updates.** Clean game files are put back before the launcher can see modded ones.
+
+Tested on the SWTOR standalone launcher. Steam installs are supported, but have had less testing.
+
+## "Virus detected" warnings
+
+Some antivirus programs, including Windows Defender, may flag the download. This is a false positive. The
+app isn't signed with a paid certificate, it's new, it runs as administrator, and it does things antivirus
+programs are cautious about: clicking PLAY in the launcher for you, saving your login (encrypted with
+Windows' own data protection), and editing the game's `.tor` files. The full source code is in this repo,
+so you can see exactly what it does, or build it yourself.
+
+If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
+select the entry, and choose **Actions → Allow on device**.
+
+To check that you have the genuine 1.0.6 exe, run this in PowerShell in the app's folder:
+
+```powershell
+Get-FileHash SWTORModManager.exe
+```
+
+It should print `DD49D8A437D0D4557357F37CAA609B4762ECCE4114E2A57E5117E66E388E7FF3`.
+
+## Building from source
+
+Install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0), then:
+
+```powershell
+cd src
+dotnet build -c Release
+```
+
+The app is written to `bin\Release\net9.0-windows\`.
+
+## Disclaimer
+
+Use at your own risk. Modding game files isn't supported by the game's publisher. This project is not
+affiliated with or endorsed by Electronic Arts, BioWare, Broadsword or Lucasfilm. Star Wars: The Old
+Republic and related names are trademarks of their respective owners.
