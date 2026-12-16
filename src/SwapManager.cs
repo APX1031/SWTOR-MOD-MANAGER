@@ -266,6 +266,26 @@ sealed class SwapManager
 	{
 		if (State.Live is not ("modded" or "swapping-out")) return 0;
 		bool resuming = State.Live == "swapping-out";
+
+		// Every modded archive about to be parked needs its clean copy to take its place. Without one the
+		// archive is just moved out of the game folder and nothing comes back (on 2026-12-15 all 61 went
+		// missing this way after swapcache\clean disappeared). Check first and move nothing.
+		var noClean = State.Files.Where(rel => !File.Exists(Clean(rel))
+			&& (File.Exists(Live(rel)) ? SameStamp(Stamp(Live(rel)), State.Modded.GetValueOrDefault(rel)) : File.Exists(Mod(rel))))
+			.ToList();
+		if (noClean.Count > 0)
+		{
+			// an interrupted swap-out may already have parked some: bring their modded copies back so no
+			// archive is missing, then leave the modded set to the launcher's full check
+			foreach (string rel in noClean)
+				if (!File.Exists(Live(rel)) && File.Exists(Mod(rel))) Move(Mod(rel), Live(rel));
+			log.Warning($"FAST SWAP: {noClean.Count} clean cop{(noClean.Count == 1 ? "y is" : "ies are")} missing from swapcache\\clean (e.g. {Path.GetFileName(noClean[0])}) - "
+			            + "not swapping out, so no archive leaves the game folder. The modded archives stay in place for the launcher to repair.");
+			State.Live = "modded";
+			ReleaseForLauncherCheck();
+			return 0;
+		}
+
 		var (sizes, _) = Manifest();
 		var sw = Stopwatch.StartNew();
 		State.Live = "swapping-out";
