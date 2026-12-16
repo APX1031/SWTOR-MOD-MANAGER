@@ -7,7 +7,7 @@ A simple way to install, organise and apply File Changer–style mods for Star W
 
 ## Download
 
-**[SWTOR Mod Manager 1.0.6.zip](download/SWTOR%20Mod%20Manager%201.0.6.zip)**: click it, then click the
+**[SWTOR Mod Manager 1.0.7.zip](download/SWTOR%20Mod%20Manager%201.0.7.zip)**: click it, then click the
 download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
 then run `SWTORModManager.exe`.
 
@@ -41,13 +41,13 @@ so you can see exactly what it does, or build it yourself.
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
 
-To check that you have the genuine 1.0.6 exe, run this in PowerShell in the app's folder:
+To check that you have the genuine 1.0.7 exe, run this in PowerShell in the app's folder:
 
 ```powershell
 Get-FileHash SWTORModManager.exe
 ```
 
-It should print `DD49D8A437D0D4557357F37CAA609B4762ECCE4114E2A57E5117E66E388E7FF3`.
+It should print `C06269F96AB5C1772CF8ADF5FFE52203525050C9FCD4639DD2C7BC7A706762A8`.
 
 ## Building from source
 

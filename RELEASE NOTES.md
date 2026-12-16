@@ -1,9 +1,17 @@
-# SWTOR Mod Manager 1.0.6
+# SWTOR Mod Manager 1.0.7
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.6
+## What's new in 1.0.7
+
+- **Fix: FAST SWAP could leave the game with missing files.** If a clean copy of a game file had gone
+  missing from the swap cache, switching mods off moved the modded file out of the game folder with nothing
+  to put back in its place. The mod manager now checks first. If any clean copy is missing, it moves
+  nothing, puts back anything an earlier interrupted swap had moved, tells you in the log, and leaves the
+  launcher to repair the files as usual.
+
+## Also in 1.0.6
 
 - **New: lock a mod so it's always on.** Right-click a mod and choose **Lock**, click **Lock** under its
   details, or press **Ctrl+L**. A padlock appears next to it. A locked mod can't be switched off or removed
