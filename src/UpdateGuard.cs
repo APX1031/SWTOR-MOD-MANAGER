@@ -145,6 +145,9 @@ sealed class UpdateGuard
 		if (pruned) SaveJournal(j);
 		foreach (var (rel, want) in sizes)
 		{
+			// archives only: other files on the list (LoadingScreen.jpg, which the loading screen handler
+			// rotates on purpose) are harmless for an update - the launcher just downloads them again
+			if (!rel.EndsWith(".tor", StringComparison.OrdinalIgnoreCase)) continue;
 			var fi = new FileInfo(Live(rel));
 			if (fi.Exists && fi.Length != want && !why.ContainsKey(rel))
 				why[rel] = $"size differs from the game's file list ({fi.Length:N0} vs {want:N0} bytes)";
@@ -245,7 +248,8 @@ sealed class UpdateGuard
 
 		// a: patched by us, current backup       b: patched by us, stale backup (older version size)
 		// c: grown by an older tool, no backup    d: clean                     e: launcher mid-update (.solidpartial)
-		FileList(("a.tor", 100), ("b.tor", 100), ("c.tor", 100), ("d.tor", 100), ("e.tor", 100));
+		FileList(("a.tor", 100), ("b.tor", 100), ("c.tor", 100), ("d.tor", 100), ("e.tor", 100), ("LoadingScreen.jpg", 100));
+		File.WriteAllBytes(A("LoadingScreen.jpg"), Bytes(140, 3));   // rotated by the loading screen handler: not an archive, never flagged
 		File.WriteAllBytes(A("a.tor"), Bytes(100, 1)); File.WriteAllBytes(Path.Combine(backup, "a.tor"), Bytes(100, 9));
 		File.WriteAllBytes(A("b.tor"), Bytes(100, 1)); File.WriteAllBytes(Path.Combine(backup, "b.tor"), Bytes(90, 9));
 		File.WriteAllBytes(A("c.tor"), Bytes(130, 1));
@@ -259,6 +263,7 @@ sealed class UpdateGuard
 		string names = string.Join(",", found.Select(f => f.Name));
 		Check("finds the two patched archives and the grown one", names == "a.tor,b.tor,c.tor", names);
 		Check("clean archive and the launcher's unfinished one are left alone", !names.Contains("d.tor") && !names.Contains("e.tor"));
+		Check("files that are not archives are never flagged (LoadingScreen.jpg)", !names.Contains("LoadingScreen.jpg"));
 		Check("only the current backup is used", found.Single(f => f.Name == "a.tor").Backup != null && found.Single(f => f.Name == "b.tor").Backup == null);
 		Check("a backup is never replaced from an archive our patch left modded",
 			!g.BackupIsStale(A("b.tor"), Path.Combine(backup, "b.tor")));   // still modded by our patch: never replace from it

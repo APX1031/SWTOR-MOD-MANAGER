@@ -118,9 +118,10 @@ static class Program
 		if (args.Length >= 2 && args[0] == "--swaptest")
 		{
 			string realGame = File.Exists("installfolder.txt") ? File.ReadAllText("installfolder.txt").Trim() : "";
+			SwapManager.SkipSpaceCheckForTests = true;   // fake KB-sized archives: the real 50 GB estimate does not apply
 			// the real patch runs on a worker (MTA) thread; so do the tests
 			string report = "";
-			var worker = new Thread(() => report = SwapTest.Run() + Environment.NewLine + SwapTestPartial.Run(realGame) + Environment.NewLine + StuckUpdateFix.SelfTest() + Environment.NewLine + UpdateGuard.SelfTest());
+			var worker = new Thread(() => report = SwapTest.Run() + Environment.NewLine + SwapTestPartial.Run(realGame) + Environment.NewLine + StuckUpdateFix.SelfTest() + Environment.NewLine + UpdateGuard.SelfTest() + Environment.NewLine + StaleListCheck.SelfTest());
 			worker.SetApartmentState(ApartmentState.MTA);
 			worker.Start();
 			while (worker.IsAlive) Thread.Sleep(50);   // no COM-pumping wait on the STA main thread

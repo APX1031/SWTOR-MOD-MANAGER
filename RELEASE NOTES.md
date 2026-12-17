@@ -1,9 +1,20 @@
-# SWTOR Mod Manager 1.0.7
+# SWTOR Mod Manager 1.0.8
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.7
+## What's new in 1.0.8
+
+- **Fix: cleanup after playing could take minutes.** If any of your mods touched a test-server
+  (`swtor_test_...`) game file, FAST SWAP thought that file was never clean. It then rebuilt everything
+  from scratch on every PLAY, and when that didn't fit on the disk, it patched the slow way, so putting the
+  clean files back took several minutes instead of a split second. FAST SWAP now handles those files
+  properly, so swapping is instant again.
+- **Fix: auto-patch could start twice at once.** With auto-patch on, the mod manager could start a second
+  patch while the first one was still getting ready. Two patches on the same files at once can corrupt them
+  (the launcher's C5 error). Only one patch can run at a time now.
+
+## Also in 1.0.7
 
 - **Fix: FAST SWAP could leave the game with missing files.** If a clean copy of a game file had gone
   missing from the swap cache, switching mods off moved the modded file out of the game folder with nothing

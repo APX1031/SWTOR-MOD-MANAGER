@@ -123,7 +123,10 @@ sealed class SwapManager
 	// at PLAY - the same thing normal patching relies on.
 	long? CleanSize(string rel, Dictionary<string, long> sizes)
 	{
-		if (sizes.Count > 0) return sizes.TryGetValue(rel, out long s) ? s : null;
+		if (sizes.TryGetValue(rel, out long s)) return s;
+		// no launcher list, or an archive the live lists don't cover (swtor_test_* belongs to the PTS
+		// list): its size when we last saw it clean. Returning null here made every cache holding a
+		// swtor_test_ archive look "not clean" forever, so every PLAY did a full rebuild.
 		return State.CleanStamps?.GetValueOrDefault(rel)?[0];
 	}
 
@@ -337,6 +340,10 @@ sealed class SwapManager
 
 	// ---- build (during a normal patch run) ---------------------------------------------------------
 
+	// The swap tests use KB-sized fake archives, but a first build with no cache assumes 50 GB of real
+	// ones - on a disk with under ~110 GB free every test after the first build failed for that alone.
+	internal static bool SkipSpaceCheckForTests;
+
 	// Checks the live archives are clean, clears the cache and hooks the engine. False = patch without caching.
 	public bool PrepareBuild(Config config, out string why)
 	{
@@ -356,7 +363,7 @@ sealed class SwapManager
 		long LiveSize(string r) { var st = Stamp(Live(r)); return st?[0] ?? 0; }
 		long need = State.Files.Count > 0 ? State.Files.Sum(r => noLists ? LiveSize(r) : sizes.GetValueOrDefault(r)) : 50L << 30;
 		long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(GameDir))).AvailableFreeSpace;
-		if (free < need * 2 + (10L << 30)) { why = $"not enough free space ({free >> 30} GB free, ~{(need * 2) >> 30} GB needed)"; return false; }
+		if (!SkipSpaceCheckForTests && free < need * 2 + (10L << 30)) { why = $"not enough free space ({free >> 30} GB free, ~{(need * 2) >> 30} GB needed)"; return false; }
 
 		var predicted = (State.Files.Count > 0 ? State.Files : State.PredictFiles ?? new()).ToList();
 		Discard();
@@ -533,7 +540,7 @@ sealed class SwapManager
 		foreach (string rel in State.Files)
 		{
 			var live = Stamp(Live(rel));
-			if (live == null || IsOurModded(rel, live) || (!noLists && (!sizes.TryGetValue(rel, out long exp) || live[0] != exp))) { why = rel + " in the game folder is not clean"; return null; }
+			if (live == null || IsOurModded(rel, live) || (!noLists && CleanSize(rel, sizes) is long exp && live[0] != exp)) { why = rel + " in the game folder is not clean"; return null; }
 			if (!SameStamp(Stamp(Mod(rel)), State.Modded.GetValueOrDefault(rel))) { why = "cached " + rel + " is missing or changed"; return null; }
 			// after a game update: an archive the launcher rewrote has a new clean version under its mod
 			if (gameUpdated && !SameStamp(live, State.CleanStamps.GetValueOrDefault(rel))) updated.Add(rel);

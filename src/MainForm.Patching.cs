@@ -553,7 +553,7 @@ sealed partial class MainForm
 
 	async Task AutoPatchTriggered(string reason)
 	{
-		if (isBusy || patchedThisCycle) return;
+		if (isBusy || patchStarting || patchedThisCycle) return;
 		if (fileChangerOpen)
 		{
 			logger.Warning(reason + " - NOT patching: the File Changer is open, close it first.");
@@ -740,7 +740,7 @@ sealed partial class MainForm
 
 	async void readyWatchTimer_Tick(object sender, EventArgs e)
 	{
-		if (isBusy || patchedThisCycle || !launcherRunning || fileChangerOpen) return;
+		if (isBusy || patchStarting || patchedThisCycle || !launcherRunning || fileChangerOpen) return;
 
 		IntPtr launcher = FindLauncherWindow(out uint launcherPid);
 		if (launcher == IntPtr.Zero || IsIconic(launcher) || !IsWindowVisible(launcher)) return;
@@ -975,7 +975,20 @@ sealed partial class MainForm
 		return files;
 	}
 
+	// Set the moment a run starts, before its first await. isBusy only goes up after the FAST SWAP
+	// planning awaits, and in that gap the PLAY watcher (an async timer) started a second run on top of
+	// the first - two patchers on the same archives (log 2026-12-16 18:51:21 / 18:51:23).
+	bool patchStarting;
+
 	async Task RunPatchAsync()
+	{
+		if (isBusy || patchStarting) return;
+		patchStarting = true;
+		try { await RunPatchCoreAsync(); }
+		finally { patchStarting = false; }
+	}
+
+	async Task RunPatchCoreAsync()
 	{
 		if (isBusy) return;
 		if (SwapOutPending && !TrySwapOutNow())
@@ -1124,6 +1137,8 @@ sealed partial class MainForm
 			if (result.totalErrors > 0) summary.Add($", {result.totalErrors} errors - see console", Skin.Alert);
 		}
 		if (options.playSoundOnPatchComplete) System.Media.SystemSounds.Asterisk.Play();
+		// before PLAY is clicked for the user: a stale whole-file mod is worth stopping for
+		await CheckStaleListsAsync(config);
 		if (options.autoClickPlayAfterPatch) await AutoClickPlayButtonAsync();
 		// a partial run only covers some lines: personal best and "failed in last patch" need a full one
 		if (partial == null) RecordPersonalBest(result);
@@ -1683,6 +1698,44 @@ sealed partial class MainForm
 		_ = GuardBeforeLauncherAsync(interactive: false);
 	}
 
+	// ---- stale list check (see StaleListCheck) ----------------------------------------------------
+
+	// After a patch: mods that replace a whole data file or node the game has changed since. Those copies
+	// take the update's additions away again (blank NPC names, MISSING GRANNY on new items).
+	async Task CheckStaleListsAsync(Config cfg)
+	{
+		if (ShotMode) return;
+		try
+		{
+			var check = new StaleListCheck(logger);
+			var stale = await Task.Run(() => check.Check(cfg));
+			if (stale.Count == 0) return;
+
+			string Where(StaleListCheck.Stale s) => s.Line > 0 ? $"line {s.Line}" : s.Kind;
+			foreach (var s in stale)
+				logger.Warning($"Stale mod: {s.Target} ({Where(s)}) - " + (s.Gone
+					? "the game no longer has it."
+					: "the game changed it since this mod was made; the mod's copy may undo the update's changes."));
+
+			var answer = SkinDialog.Show(this, "Mods older than the game", "MODS OLDER THAN THE GAME", Skin.Warn,
+				$"A game update changed {stale.Count} file(s) or node(s) that your mods replace whole. " +
+				"Each mod still swaps in the copy it was made from, so whatever the update added there is gone again in game " +
+				"(for example blank NPC names, or MISSING GRANNY on new items).",
+				stale.Select(s => $"{(s.Gone ? "GONE  " : "")}{s.Target}   [{Where(s)}]").ToList(),
+				"Fix: rebuild the mod's file from the new game version and re-apply only your change. A mod stops being flagged once its file changes. " +
+				"MARK CHECKED hides these until the game changes them again.",
+				new SkinDialog.Choice("REMIND ME", DialogResult.Cancel, Skin.Amber),
+				new SkinDialog.Choice("MARK CHECKED", DialogResult.OK, Skin.Dim));
+			if (answer == DialogResult.OK)
+			{
+				await Task.Run(() => check.MarkChecked(cfg, stale));
+				logger.Log($"Stale mod check: {stale.Count} marked as checked.");
+			}
+		}
+		catch (Exception ex) { logger.Warning("Stale mod check failed: " + ex.Message); }
+		finally { logger.Flush(); }
+	}
+
 	// ---- update guard (see UpdateGuard) -----------------------------------------------------------
 
 	// Makes sure no modded archive is left for the launcher to update over. Clean backups are copied back
@@ -1739,14 +1792,15 @@ sealed partial class MainForm
 				return false;
 			}
 			double gb = noCopy.Sum(f => f.Size) / 1024.0 / 1024 / 1024;
-			string shown = string.Join("\n", noCopy.Take(15).Select(f => "   " + f.Name)) + (noCopy.Count > 15 ? $"\n   ... and {noCopy.Count - 15} more (see the console)" : "");
-			var answer = MessageBox.Show(this,
-				$"{noCopy.Count} archive(s) are still modded and there is no clean copy of them for this game version ({gb:F1} GB):\n\n{shown}\n\n" +
-				"If the launcher installs a game update over a modded archive, the archive breaks and the game won't start.\n\n" +
-				$"Yes: move them to {Path.GetFileName(StuckUpdateFix.QuarantineDir(folder))}\\ so the launcher downloads clean copies (nothing is deleted).\n" +
-				"No: open the launcher anyway (fine when there is no game update).\n" +
-				"Cancel: don't open the launcher.",
-				Skin.Caption("Modded archives in the game folder"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1);
+			var answer = SkinDialog.Show(this, "Modded archives in the game folder", "MODDED ARCHIVES IN THE GAME FOLDER", Skin.Warn,
+				$"{noCopy.Count} archive(s) are still modded and there is no clean copy of them for this game version ({gb:F1} GB). " +
+				"If the launcher installs a game update over a modded archive, the archive breaks and the game won't start.",
+				noCopy.Select(f => $"{f.Name,-48} {f.Size / 1024.0 / 1024:N0} MB").ToList(),
+				$"SET ASIDE moves them to {Path.GetFileName(StuckUpdateFix.QuarantineDir(folder))}\\ so the launcher downloads clean copies (nothing is deleted). " +
+				"OPEN ANYWAY is fine when there is no game update.",
+				new SkinDialog.Choice("SET ASIDE", DialogResult.Yes, Skin.Amber),
+				new SkinDialog.Choice("OPEN ANYWAY", DialogResult.No, Skin.Warn),
+				new SkinDialog.Choice("CANCEL", DialogResult.Cancel, Skin.Dim));
 			if (answer == DialogResult.Cancel) return false;
 			if (answer == DialogResult.No) { logger.Warning("Update guard: opening the launcher with modded archives in place, as asked."); return true; }
 			int moved = await Task.Run(() => guard.SetAside(noCopy));
