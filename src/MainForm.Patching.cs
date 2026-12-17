@@ -196,6 +196,9 @@ sealed partial class MainForm
 		m.Items.Add(new ToolStripSeparator());
 		Add("CHECK settings.txt FOR PROBLEMS", () => { ReloadDocument(false, null); RefreshIssues(promptForFixes: true); });
 		Add("BACK UP settings.txt NOW", () => { try { logger.Log("settings.txt backed up to " + doc.BackupNow()); } catch (Exception ex) { logger.Error("Backup failed: " + ex.Message); } });
+		Add("UNDO STALE AUTO FIX", UndoStaleAutoFix);
+		undoStaleItem = (ToolStripMenuItem)m.Items[^1];
+		m.Opening += (_, _) => UpdateUndoStaleItem();
 		Add("PM BRANCH HELP", () =>
 		{
 			using var f = new HelpForm((_, _) => btnRestoreBackup_Click(), (_, _) => _ = ExtractFileAsync(), (_, _) => _ = ExtractNodeAsync());
@@ -1711,6 +1714,9 @@ sealed partial class MainForm
 			var stale = await Task.Run(() => check.Check(cfg));
 			if (stale.Count == 0) return;
 
+			// node lines carry no line number in the config: take the first active line from settings.txt
+			foreach (var s in stale.Where(s => s.Line == 0))
+				s.Line = (doc.Lines.FirstOrDefault(l => l.Active && SettingsDocument.StaleKey(l) == s.Key)?.Index ?? -1) + 1;
 			string Where(StaleListCheck.Stale s) => s.Line > 0 ? $"line {s.Line}" : s.Kind;
 			foreach (var s in stale)
 				logger.Warning($"Stale mod: {s.Target} ({Where(s)}) - " + (s.Gone
@@ -1722,11 +1728,15 @@ sealed partial class MainForm
 				"Each mod still swaps in the copy it was made from, so whatever the update added there is gone again in game " +
 				"(for example blank NPC names, or MISSING GRANNY on new items).",
 				stale.Select(s => $"{(s.Gone ? "GONE  " : "")}{s.Target}   [{Where(s)}]").ToList(),
-				"Fix: rebuild the mod's file from the new game version and re-apply only your change. A mod stops being flagged once its file changes. " +
+				"AUTO FIX switches these lines off so the game's new version is used (from the next patch). The rest of each mod stays on. " +
+				"TOOLS > UNDO STALE AUTO FIX switches them back on. To keep a mod's change, rebuild its file from the new game version. " +
 				"MARK CHECKED hides these until the game changes them again.",
-				new SkinDialog.Choice("REMIND ME", DialogResult.Cancel, Skin.Amber),
+				new SkinDialog.Choice("REMIND ME", DialogResult.Cancel, Skin.Amber),   // first = Enter: the harmless one
+				new SkinDialog.Choice("AUTO FIX", DialogResult.Yes, Skin.Accent),
 				new SkinDialog.Choice("MARK CHECKED", DialogResult.OK, Skin.Dim));
-			if (answer == DialogResult.OK)
+			if (answer == DialogResult.Yes)
+				AutoFixStale(stale);
+			else if (answer == DialogResult.OK)
 			{
 				await Task.Run(() => check.MarkChecked(cfg, stale));
 				logger.Log($"Stale mod check: {stale.Count} marked as checked.");
@@ -1734,6 +1744,74 @@ sealed partial class MainForm
 		}
 		catch (Exception ex) { logger.Warning("Stale mod check failed: " + ex.Message); }
 		finally { logger.Flush(); }
+	}
+
+	// lines switched off by AUTO FIX, as they read afterwards (;-prefixed), for UNDO STALE AUTO FIX
+	static string StaleAutoFixFile => AppPaths.Data("stale_autofix.json");
+
+	static List<string> LoadStaleAutoFix()
+	{
+		try { return File.Exists(StaleAutoFixFile) ? System.Text.Json.JsonSerializer.Deserialize<List<string>>(File.ReadAllText(StaleAutoFixFile)) ?? new() : new(); }
+		catch { return new(); }
+	}
+
+	static void SaveStaleAutoFix(List<string> lines)
+	{
+		Directory.CreateDirectory(Path.GetDirectoryName(StaleAutoFixFile));
+		if (lines.Count == 0) { File.Delete(StaleAutoFixFile); return; }
+		File.WriteAllText(StaleAutoFixFile, System.Text.Json.JsonSerializer.Serialize(lines, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+	}
+
+	// AUTO FIX: the stale lines go off so the game's own (updated) version is used; the rest of each mod stays.
+	void AutoFixStale(List<StaleListCheck.Stale> stale)
+	{
+		var keys = stale.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		List<string> off = null, locked = null;
+		bool done = Mutate(null, () =>
+		{
+			off = doc.DisableStaleTargets(keys, out locked);
+			return off.Count > 0;
+		});
+		if (locked?.Count > 0)
+			logger.Warning($"Stale mod AUTO FIX: {locked.Count} line(s) belong to LOCKED mods and stay on - unlock them to fix: "
+			               + string.Join(", ", locked.Take(5)) + (locked.Count > 5 ? ", ..." : ""));
+		if (!done || off == null || off.Count == 0)
+		{
+			if (locked == null || locked.Count == 0) logger.Log("Stale mod AUTO FIX: nothing to switch off (the lines are already off).");
+			return;
+		}
+		try { var all = LoadStaleAutoFix(); all.AddRange(off); SaveStaleAutoFix(all); }
+		catch (Exception ex) { logger.Warning("Stale mod AUTO FIX: could not save the undo list (Ctrl+Z still works this session): " + ex.Message); }
+		logger.Log($"Stale mod AUTO FIX: {off.Count} line(s) switched off - the game's new version is used from the next patch. "
+		           + "TOOLS > UNDO STALE AUTO FIX (or Ctrl+Z) switches them back on.");
+		UpdateUndoStaleItem();
+	}
+
+	void UndoStaleAutoFix()
+	{
+		var saved = LoadStaleAutoFix();
+		if (saved.Count == 0) { logger.Log("UNDO STALE AUTO FIX: nothing to undo."); return; }
+		int n = 0;
+		if (!Mutate(null, () => (n = doc.ReEnableLines(saved)) > 0))
+		{
+			logger.Log("UNDO STALE AUTO FIX: none of those lines are switched off any more - list cleared.");
+			try { SaveStaleAutoFix(new()); } catch { }
+			UpdateUndoStaleItem();
+			return;
+		}
+		try { SaveStaleAutoFix(new()); } catch { }
+		logger.Log($"UNDO STALE AUTO FIX: {n} line(s) switched back on (they are flagged again after the next patch until rebuilt or marked checked).");
+		UpdateUndoStaleItem();
+	}
+
+	ToolStripMenuItem undoStaleItem;
+
+	void UpdateUndoStaleItem()
+	{
+		if (undoStaleItem == null) return;
+		int n = LoadStaleAutoFix().Count;
+		undoStaleItem.Text = n > 0 ? $"UNDO STALE AUTO FIX ({n} line{(n == 1 ? "" : "s")})" : "UNDO STALE AUTO FIX";
+		undoStaleItem.Enabled = n > 0;
 	}
 
 	// ---- update guard (see UpdateGuard) -----------------------------------------------------------

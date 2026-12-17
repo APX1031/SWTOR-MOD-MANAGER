@@ -1,9 +1,21 @@
-# SWTOR Mod Manager 1.0.8
+# SWTOR Mod Manager 1.0.9
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.8
+## What's new in 1.0.9
+
+- **New: AUTO FIX for mods older than the game.** After a game update, the "Mods older than the game" window
+  now has an **AUTO FIX** button. It switches off just the flagged lines (they're commented out, not
+  deleted), so the game's updated files are used and things like blank NPC names or MISSING GRANNY go away.
+  The rest of each mod stays on. Locked mods are left alone.
+- **One click to undo it.** **TOOLS > UNDO STALE AUTO FIX** switches those lines back on whenever you like
+  (Ctrl+Z works too, right after).
+- Flagged nodes now show their settings.txt line number.
+- The mod manager now keeps a copy of the clean game files your mods were made against, so future versions
+  can merge an update into a mod instead of just switching it off.
+
+## Also in 1.0.8
 
 - **Fix: cleanup after playing could take minutes.** If any of your mods touched a test-server
   (`swtor_test_...`) game file, FAST SWAP thought that file was never clean. It then rebuilt everything

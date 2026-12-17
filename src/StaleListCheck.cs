@@ -36,6 +36,9 @@ sealed class StaleListCheck
 	readonly ILogger log;
 	public string BackupDir { get; set; } = AppPaths.BackupPath;
 	public string WatchPath { get; set; } = AppPaths.Data("stale_watch.json");
+	// the clean original each mod was last checked against, so a later update can be merged instead of
+	// only flagged (the old version is gone from backup\ once the engine refreshes it after an update)
+	public string BaseDir { get; set; } = AppPaths.Data("stale_base");
 
 	public StaleListCheck(ILogger log) { this.log = log; }
 
@@ -43,6 +46,28 @@ sealed class StaleListCheck
 	{
 		public string Game { get; set; } = "";   // fingerprint of the clean original
 		public string Mod { get; set; } = "";    // size:ticks of the replacement file
+		public string Base { get; set; } = "";   // fingerprint of the copy kept in BaseDir ("" = none)
+	}
+
+	// key -> reads the clean original's bytes; filled by Fingerprints for the targets it found
+	Dictionary<string, Func<byte[]>> sources = new(StringComparer.OrdinalIgnoreCase);
+
+	public string BasePath(string key) => Path.Combine(BaseDir, Sha(Encoding.UTF8.GetBytes(key)) + ".bin");
+
+	// keeps the clean original the record now points at; a failure only means no merge later
+	void KeepBase(string key, Watch rec)
+	{
+		if (rec.Base == rec.Game && File.Exists(BasePath(key))) return;
+		if (!sources.TryGetValue(key, out var read)) return;
+		try
+		{
+			Directory.CreateDirectory(BaseDir);
+			string path = BasePath(key), tmp = path + ".tmp";
+			File.WriteAllBytes(tmp, read());
+			File.Move(tmp, path, overwrite: true);
+			rec.Base = rec.Game;
+		}
+		catch (Exception ex) { log.Warning("Stale list check: could not keep the original of " + key + ": " + ex.Message); }
 	}
 
 	public sealed class Stale
@@ -123,9 +148,11 @@ sealed class StaleListCheck
 			if (!w.TryGetValue(t.Key, out var rec) || rec.Mod != mod)
 			{
 				// new, or the mod was rebuilt: assume it matches the game as it is now
-				if (have != null) { w[t.Key] = new Watch { Game = have, Mod = mod }; dirty = true; }
+				if (have != null) { w[t.Key] = rec = new Watch { Game = have, Mod = mod }; KeepBase(t.Key, rec); dirty = true; }
 				continue;
 			}
+			// records from before originals were kept: keep it now, while the game still matches the mod
+			if (have != null && have == rec.Game && rec.Base != have) { KeepBase(t.Key, rec); dirty |= rec.Base == have; }
 			if (have == rec.Game) continue;
 			stale.Add(new Stale { Key = t.Key, Target = t.Target, ModFile = t.ModFile, Line = t.Line, Gone = have == null });
 		}
@@ -142,7 +169,7 @@ sealed class StaleListCheck
 		var w = Load();
 		foreach (var k in keys)
 		{
-			if (game.TryGetValue(k.Key, out var h)) w[k.Key] = new Watch { Game = h, Mod = ModStamp(k.ModFile) };
+			if (game.TryGetValue(k.Key, out var h)) { var rec = w[k.Key] = new Watch { Game = h, Mod = ModStamp(k.ModFile) }; KeepBase(k.Key, rec); }
 			else w.Remove(k.Key);
 		}
 		Save(w);
@@ -189,6 +216,7 @@ sealed class StaleListCheck
 	Dictionary<string, string> Fingerprints(IEnumerable<string> files, HashSet<string> nodes, out bool nodesRead)
 	{
 		var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		sources = new(StringComparer.OrdinalIgnoreCase);
 		nodesRead = false;
 		if (!Directory.Exists(BackupDir)) return result;
 		var archives = Directory.GetFiles(BackupDir, "*.tor");
@@ -203,7 +231,11 @@ sealed class StaleListCheck
 				try
 				{
 					foreach (var (hash, e) in ReadTable(a, byHash.ContainsKey))
+					{
 						result[byHash[hash]] = e.Size + ":" + e.Crc.ToString("X8");
+						string archive = a; var entry = e;
+						sources[byHash[hash]] = () => ReadData(archive, entry);
+					}
 				}
 				catch (Exception ex) { log.Warning("Stale list check: could not read " + Path.GetFileName(a) + ": " + ex.Message); }
 			}
@@ -217,8 +249,11 @@ sealed class StaleListCheck
 				var bucketHashes = new HashSet<ulong>(Enumerable.Range(0, BucketLimit + 1)
 					.Select(i => Helpers.FileNameToHash("/resources/systemgenerated/buckets/" + i + ".bkt")));
 				foreach (var e in ReadTable(global, bucketHashes.Contains).Values)
-					foreach (var (name, fp) in NodesIn(ReadData(global, e), nodes))
+					foreach (var (name, fp, bytes) in NodesIn(ReadData(global, e), nodes))
+					{
 						result["node:" + name] = fp;
+						sources["node:" + name] = () => bytes;
+					}
 				nodesRead = true;
 			}
 			catch (Exception ex) { log.Warning("Stale list check: could not read the node buckets: " + ex.Message); }
@@ -302,12 +337,15 @@ sealed class StaleListCheck
 		cfg.changeList[tex] = ModFile("thing_d.dds", "texture");
 		cfg.lineNumberByGamePath[stb] = 1976;
 		cfg.nodeChangeList["itmAppearanceDatatable"] = ModFile("table.node", "saber");
-		var c = new StaleListCheck(new NullLogger()) { BackupDir = backup, WatchPath = Path.Combine(root, "watch.json") };
+		var c = new StaleListCheck(new NullLogger()) { BackupDir = backup, WatchPath = Path.Combine(root, "watch.json"), BaseDir = Path.Combine(root, "base") };
 
 		Check("art is not watched, data files are", !IsWatched(tex) && !IsWatched("/a/b.tiny.dds") && IsWatched(stb) && IsWatched("/resources/art/dynamic/testrules.rul"));
 
 		Game(1, 1);
 		Check("first patch only remembers the game as it is", c.Check(cfg).Count == 0);
+		Check("clean originals kept for a later merge (file and node, not art)",
+			File.Exists(c.BasePath("file:" + stb)) && File.ReadAllBytes(c.BasePath("file:" + stb)).SequenceEqual(Enumerable.Repeat((byte)1, 64))
+			&& File.Exists(c.BasePath("node:itmAppearanceDatatable")) && !File.Exists(c.BasePath("file:" + tex)));
 		Check("unchanged game: nothing flagged", c.Check(cfg).Count == 0);
 
 		Game(2, 2);   // a game update changes the name table and the node
@@ -316,6 +354,7 @@ sealed class StaleListCheck
 		Check("game update: both whole-copy mods flagged", found == stb + ",itmAppearanceDatatable", found);
 		Check("line number reported for file lines", stale.Any(s => s.Target == stb && s.Line == 1976));
 		Check("still flagged on the next patch (REMIND ME)", c.Check(cfg).Count == 2);
+		Check("while flagged, the kept original stays the version the mod was made on", File.ReadAllBytes(c.BasePath("file:" + stb)).All(x => x == 1));
 
 		c.MarkChecked(cfg, stale.Where(s => s.Kind == "node"));
 		Check("MARK CHECKED clears only what was marked", c.Check(cfg).Select(s => s.Target).SequenceEqual(new[] { stb }));
@@ -323,6 +362,7 @@ sealed class StaleListCheck
 		File.WriteAllText(cfg.changeList[stb], "pet name, rebuilt on the new table");
 		File.SetLastWriteTimeUtc(cfg.changeList[stb], DateTime.UtcNow.AddMinutes(1));
 		Check("rebuilding the mod's file clears it", c.Check(cfg).Count == 0);
+		Check("rebuilt mod: the new original is kept", File.ReadAllBytes(c.BasePath("file:" + stb)).All(x => x == 2));
 
 		Archive(GlobalArchive, (bkt, Bucket(("some.other.node", 9))));
 		var gone = c.Check(cfg);
@@ -331,7 +371,7 @@ sealed class StaleListCheck
 		// read-only pass over the real backups: the fingerprints are found where the 8.0 fixes were made
 		if (Directory.Exists(AppPaths.BackupPath) && File.Exists(Path.Combine(AppPaths.BackupPath, GlobalArchive)))
 		{
-			var real = new StaleListCheck(new NullLogger()) { WatchPath = Path.Combine(root, "real_watch.json") };
+			var real = new StaleListCheck(new NullLogger()) { WatchPath = Path.Combine(root, "real_watch.json"), BaseDir = Path.Combine(root, "real_base") };
 			var rc = new Config();
 			rc.changeList[stb] = cfg.changeList[stb];
 			rc.nodeChangeList["itmAppearanceDatatable"] = cfg.nodeChangeList["itmAppearanceDatatable"];
@@ -348,7 +388,7 @@ sealed class StaleListCheck
 	}
 
 	// Walks a .bkt file (see docs\bkt.txt): PBUK header, an empty DBLB, then the DBLB of nodes.
-	static IEnumerable<(string Name, string Fingerprint)> NodesIn(byte[] b, HashSet<string> wanted)
+	static IEnumerable<(string Name, string Fingerprint, byte[] Bytes)> NodesIn(byte[] b, HashSet<string> wanted)
 	{
 		if (b.Length < 36 || BitConverter.ToUInt32(b, 0) != 0x4B554250) yield break;
 		int first = (int)BitConverter.ToUInt32(b, 8);
@@ -363,7 +403,7 @@ sealed class StaleListCheck
 			int n = pos + 50, z = n;
 			while (z < pos + len && b[z] != 0) z++;
 			string name = Encoding.ASCII.GetString(b, n, z - n);
-			if (wanted.Contains(name)) yield return (name, len + ":" + Sha(b.AsSpan(pos, len)));
+			if (wanted.Contains(name)) yield return (name, len + ":" + Sha(b.AsSpan(pos, len)), b.AsSpan(pos, len).ToArray());
 			pos += len;
 			pos += (8 - (pos - start) % 8) % 8;   // entries are 8-byte aligned from the DBLB start, like the engine reads them
 		}

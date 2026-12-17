@@ -812,6 +812,48 @@ sealed class SettingsDocument
 		return titles;
 	}
 
+	// ---- AUTO FIX for mods older than the game (see StaleListCheck) ------------------------------
+
+	// the StaleListCheck key a line feeds: "file:<path lowercased>" for replace, "node:<name>" for replacenode
+	public static string StaleKey(SLine l) => l.Verb switch
+	{
+		"replace" => "file:" + l.Target.ToLowerInvariant(),
+		"replacenode" => "node:" + l.Target,
+		_ => null,
+	};
+
+	// Switches off every active line for these targets so the game's own version is used again. Lines of
+	// locked mods are left on (a lock means always on) and returned in lockedKept. Returns the lines as
+	// they now read (with the ; prefix), for UNDO AUTO FIX.
+	public List<string> DisableStaleTargets(ICollection<string> keys, out List<string> lockedKept)
+	{
+		var off = new List<string>();
+		lockedKept = new List<string>();
+		foreach (var l in Lines.Where(l => l.Active && StaleKey(l) is string k && keys.Contains(k)).ToList())
+		{
+			if (l.Mod != null && l.Mod.Locked) { lockedKept.Add(l.Raw.Trim()); continue; }
+			if (SetLineActive(l, false) > 0) off.Add(Raw[l.Index]);
+		}
+		if (off.Count > 0) Reparse();
+		return off;
+	}
+
+	// UNDO AUTO FIX: switches the given (;-prefixed) lines back on, wherever they are now. Returns how many.
+	public int ReEnableLines(IEnumerable<string> disabledRaw)
+	{
+		var want = new Dictionary<string, int>(StringComparer.Ordinal);
+		foreach (string r in disabledRaw) want[r] = want.GetValueOrDefault(r) + 1;
+		int n = 0;
+		foreach (var l in Lines.Where(l => l.Kind == LineKind.Disabled).ToList())
+			if (want.TryGetValue(Raw[l.Index], out int left) && left > 0)
+			{
+				want[Raw[l.Index]] = left - 1;
+				n += SetLineActive(l, true);
+			}
+		if (n > 0) Reparse();
+		return n;
+	}
+
 	// ;-prefix / un-prefix directive lines. Returns how many changed.
 	public int SetLineActive(SLine line, bool active)
 	{
