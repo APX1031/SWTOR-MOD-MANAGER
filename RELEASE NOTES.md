@@ -1,9 +1,20 @@
-# SWTOR Mod Manager 1.0.9
+# SWTOR Mod Manager 1.0.10
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.9
+## What's new in 1.0.10
+
+- **Fix: switching mods was slow with a very long settings.txt.** With tens of thousands of lines in it, which
+  big texture packs can add, every switch took several seconds because the mod manager looked up every file one
+  by one. Now a switch takes about a second.
+- **Turning a whole category on or off is faster too.** The mod manager used to read your whole settings.txt
+  again for every mod in the category. Now it reads it once.
+- **Fix: a change that couldn't be saved could come back.** If another program was blocking settings.txt, the
+  mod manager said that nothing was changed, but your next change could save the first one too or switch the wrong
+  lines. Now the old lines are put back right away.
+
+## Also in 1.0.9
 
 - **New: AUTO FIX for mods older than the game.** After a game update, the "Mods older than the game" window
   now has an **AUTO FIX** button. It switches off just the flagged lines (they're commented out, not

@@ -181,12 +181,9 @@ sealed class SettingsDocument
 	}
 
 	// the File Changer opens Path.Combine("files", token), so "voice_swap/amity/x.acb" is a subfolder
-	public bool FileExists(string name)
-	{
-		if (name.IndexOfAny(new[] { '/', '\\' }) < 0) return filesPresent.Contains(name);
-		try { return System.IO.File.Exists(System.IO.Path.Combine(AppPaths.FilesPath, name)); }
-		catch { return false; }
-	}
+	public bool FileExists(string name) => InSubfolder(name) ? FileLookup.Ask(AppPaths.FilesPath, name) : filesPresent.Contains(name);
+
+	static bool InSubfolder(string name) => name.IndexOfAny(new[] { '/', '\\' }) >= 0;
 
 	// ---- parse ---------------------------------------------------------------------------------
 
@@ -332,12 +329,14 @@ sealed class SettingsDocument
 	void Analyse()
 	{
 		var winner = new Dictionary<string, int>();
+		var subfolders = new FileLookup(AppPaths.FilesPath);   // a new one for every parse, see there
+		bool There(string file) => InSubfolder(file) ? subfolders.Exists(file) : filesPresent.Contains(file);
 		foreach (var l in Lines)
 		{
 			if (!l.IsDirective) continue;
 
 			bool needsFile = !(l.Verb == "replacewem" && FileReplacer.TryParseWemId(l.File, out _));
-			l.FileMissing = l.File.Length == 0 || (needsFile && !FileExists(l.File));
+			l.FileMissing = l.File.Length == 0 || (needsFile && !There(l.File));
 			if (l.File.Length == 0) l.Issue = SettingsIssueKind.MissingReplacement;
 			else if (l.Verb == "replace" && !SettingsValidator.HasExtension(l.Target)) l.Issue = SettingsIssueKind.MissingExtension;
 
@@ -885,7 +884,17 @@ sealed class SettingsDocument
 
 	static string MemKey(ModEntry m) => m.Category.Key + "\u0001" + (m.Untitled ? m.Key : m.Title);
 
-	public int SetModActive(ModEntry mod, bool active)
+	public int SetModActive(ModEntry mod, bool active) => SetModsActive(new[] { mod }, active);
+
+	// several mods with one parse at the end: with a long settings.txt, one per mod adds up to half a minute
+	public int SetModsActive(IEnumerable<ModEntry> mods, bool active)
+	{
+		int changed = mods.Sum(m => SwitchLines(m, active));
+		if (changed > 0) Reparse();
+		return changed;
+	}
+
+	int SwitchLines(ModEntry mod, bool active)
 	{
 		int changed = 0;
 		if (!active)
@@ -918,7 +927,6 @@ sealed class SettingsDocument
 					if (!d.Active && targets.Add(d.Verb + " " + d.Target)) changed += SetLineActive(d, true);
 			}
 		}
-		if (changed > 0) Reparse();
 		return changed;
 	}
 }

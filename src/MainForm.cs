@@ -474,6 +474,7 @@ sealed partial class MainForm : Form
 		{
 			Broken.Restore(brokenSnapshot);
 			undo.Clear();
+			doc.ReplaceAll(snapshot);   // the lines the tree shows, in case the file can't be read now either
 			ReloadDocument(false, null);
 			logger.Warning(ex.Message);
 			MessageBox.Show(this, ex.Message, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -482,6 +483,7 @@ sealed partial class MainForm : Form
 		catch (Exception ex)
 		{
 			Broken.Restore(brokenSnapshot);
+			doc.ReplaceAll(snapshot);
 			ReloadDocument(false, null);
 			logger.Error("Could not update settings.txt: " + ex.Message);
 			MessageBox.Show(this, "settings.txt was not changed.\n\n" + ex.Message, Skin.Caption("WRITE FAILED"), MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -812,20 +814,9 @@ sealed partial class MainForm : Form
 
 	void SetCategory(ModCategory cat, bool on)
 	{
-		string key = cat.Key;
 		int locked = on ? 0 : cat.RealMods.Count(m => m.Locked);
 		Mutate($"{(on ? "Enabled" : "Disabled")} every mod in {cat.DisplayName}" + (locked > 0 ? $" except {locked} locked mod(s)" : ""), () =>
-		{
-			int changed = 0;
-			// re-resolve after each change: SetModActive reparses
-			foreach (string mk in cat.RealMods.Select(m => m.Key).ToList())
-			{
-				var m = doc.FindMod(mk);
-				if (m == null || (!on && m.Locked)) continue;
-				if (on ? m.State != ModState.On : m.State != ModState.Off) changed += doc.SetModActive(m, on);
-			}
-			return changed > 0;
-		});
+			doc.SetModsActive(cat.RealMods.Where(m => on ? m.State != ModState.On : m.State != ModState.Off && !m.Locked), on) > 0);
 	}
 
 	void OnLineToggled(SLine line)
