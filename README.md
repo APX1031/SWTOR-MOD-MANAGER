@@ -16,6 +16,19 @@ then run `SWTORModManager.exe`.
 
 What's new: see [RELEASE NOTES.md](RELEASE%20NOTES.md).
 
+### Updating from an older version
+
+1. Close the game while the mod manager is still open, so it can put the original game files back. Then close
+   the mod manager.
+2. Unzip the new version, for example in your Downloads folder.
+3. Copy everything from its `SWTOR Mod Manager` folder into your old mod manager folder, the one with
+   `SWTORModManager.exe` in it. When Windows asks, choose **Replace the files in the destination**.
+4. Run `SWTORModManager.exe` in your old folder before you open the launcher again. The title bar shows the
+   new version number, and your mods are still in the list.
+
+Don't delete your old folder. It has your mods and settings in it, and the new files only replace the app and
+its guides.
+
 ## Features
 
 - **Drag and drop to install.** Drop a mod's .zip or folder onto the window, check it, and click Import.
@@ -40,6 +53,16 @@ so you can see exactly what it does, or build it yourself.
 
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
+
+To check that you have the genuine 1.0.10 zip, run this in PowerShell (change the path if the zip isn't in
+your Downloads folder):
+
+```powershell
+Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.10.zip"
+```
+
+It should print `2E85EFFC14CFCB3B14B1FB183CBE94CE3864491FE236C73DED6F5BF8E54DA0EF`. This one check covers
+every file in the zip.
 
 To check that you have the genuine 1.0.10 exe, run this in PowerShell in the app's folder:
 
