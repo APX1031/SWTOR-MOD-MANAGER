@@ -58,14 +58,15 @@ sealed partial class MainForm
 	string installFolder = "";
 	bool hasPatched, patchedThisCycle, gameStartHandled, processCheckInFlight, isBusy, fixDialogOpen;
 	bool launcherRunning, gameRunning, fileChangerOpen;
-	bool swtorUp;   // launcher.exe or swtor.exe from the game folder is running, however it was started
+	bool swtorUp;   // launcher.exe or the game (either client) from the game folder is running, however it was started
 	Stopwatch runStopwatch;
 	string runCaption = "", lastElapsedText = "";
 	ReplaceResult lastPatchResult;
 	bool suppressLoginProfileSave;
 
 	const string LAUNCHER_PROCESS = "launcher";
-	const string GAME_PROCESS = "swtor";
+	// swtor_RC2.exe is the DirectX 12 client (the arrow beside PLAY in the launcher). Same folder, same archives.
+	static readonly string[] GAME_PROCESSES = { "swtor", "swtor_RC2" };
 	const string FILE_CHANGER_PROCESS = "SWTOR-File-Changer";
 
 	const float AUDIO_TRIGGER_PEAK = 0.02f;
@@ -380,22 +381,23 @@ sealed partial class MainForm
 		finally { fixDialogOpen = false; }
 		if (fixes.Count == 0) return;
 
-		Mutate(null, () =>
+		var done = new List<string>();
+		var result = Mutate(null, () =>
 		{
-			int applied = 0;
 			foreach (var issue in fixes)
 			{
 				if (issue.lineIndex < 0 || issue.lineIndex >= doc.Raw.Count) continue;
 				if (doc.Raw[issue.lineIndex] != issue.rawLine) { logger.Warning("Skipped line " + issue.lineNumber + ", it changed since it was scanned."); continue; }
 				doc.Raw[issue.lineIndex] = SettingsValidator.ApplyExtension(issue.rawLine, issue.gamePath, issue.chosenExtension);
-				logger.Log("Line " + issue.lineNumber + ": added \"" + issue.chosenExtension + "\" to " + issue.gamePath);
-				applied++;
+				done.Add("Line " + issue.lineNumber + ": added \"" + issue.chosenExtension + "\" to " + issue.gamePath);
 			}
-			if (applied == 0) return false;
+			if (done.Count == 0) return false;
 			doc.Reparse();
-			logger.Log("Fixed " + applied + " line(s) in settings.txt");
 			return true;
 		});
+		if (result != EditResult.Saved) return;
+		foreach (string line in done) logger.Log(line);
+		logger.Log("Fixed " + done.Count + " line(s) in settings.txt");
 	}
 
 	// ---- process watch ------------------------------------------------------------------------------
@@ -438,7 +440,7 @@ sealed partial class MainForm
 			string folder = installFolder;
 			var state = await Task.Run(() => (
 				launcher: IsProcessRunning(LAUNCHER_PROCESS, folder),
-				game: IsProcessRunning(GAME_PROCESS, folder),
+				game: IsGameRunning(folder),
 				changer: IsFileChangerOpen()));
 			if (IsDisposed || !IsHandleCreated) return;
 
@@ -601,6 +603,8 @@ sealed partial class MainForm
 		catch { return -1; }
 		finally { if (found != null) foreach (var p in found) p.Dispose(); }
 	}
+
+	static bool IsGameRunning(string folder) => GAME_PROCESSES.Any(name => IsProcessRunning(name, folder));
 
 	static bool IsProcessRunning(string processName, string folder)
 	{
@@ -1011,7 +1015,7 @@ sealed partial class MainForm
 		config.backupIsStale = guard.BackupIsStale;   // after a game update, refresh backups from the new clean archives
 		// the game opening archives mid-patch reads them half-written and crashes on its first loading screen
 		string gameFolder = installFolder;
-		config.stopCheck = () => IsProcessRunning(GAME_PROCESS, gameFolder)
+		config.stopCheck = () => IsGameRunning(gameFolder)
 			? "The game was started while patching was still running. Close the game, patch again, and wait for FILES PATCHED before clicking PLAY."
 			: null;
 
@@ -1277,7 +1281,7 @@ sealed partial class MainForm
 	async void btnLaunchLauncher_Click()
 	{
 		if (isBusy || guardInFlight) return;
-		if (swtorUp || IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsProcessRunning(GAME_PROCESS, installFolder))
+		if (swtorUp || IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsGameRunning(installFolder))
 		{
 			logger.Log("The launcher or the game is already running - Open launcher unlocks when both are closed.");
 			swtorUp = true;
@@ -1294,10 +1298,10 @@ sealed partial class MainForm
 
 		// a game update applied over modded archives breaks them - the launcher only ever sees clean ones
 		if (!await GuardBeforeLauncherAsync(interactive: true)) return;
-		if (IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsProcessRunning(GAME_PROCESS, installFolder)) return;   // started elsewhere meanwhile
+		if (IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsGameRunning(installFolder)) return;   // started elsewhere meanwhile
 
 		// login automation only ever runs against a launcher that wasn't already up
-		bool alreadyRunning = IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsProcessRunning(GAME_PROCESS, installFolder);
+		bool alreadyRunning = IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsGameRunning(installFolder);
 		try
 		{
 			Process.Start(new ProcessStartInfo(launcherPath) { UseShellExecute = true, WorkingDirectory = installFolder });
@@ -1334,7 +1338,7 @@ sealed partial class MainForm
 		try
 		{
 			string folder = installFolder;
-			var state = await Task.Run(() => (launcher: IsProcessRunning(LAUNCHER_PROCESS, folder), game: IsProcessRunning(GAME_PROCESS, folder)));
+			var state = await Task.Run(() => (launcher: IsProcessRunning(LAUNCHER_PROCESS, folder), game: IsGameRunning(folder)));
 			if (IsDisposed || !IsHandleCreated) return;
 			loadingScreenHandler.Tick(options, state.launcher, logger);
 			swtorUp = state.launcher || state.game;
@@ -1356,7 +1360,7 @@ sealed partial class MainForm
 			if (!BrowseInstallFolder()) return null;
 		}
 		string folder = installFolder;
-		if (IsProcessRunning(LAUNCHER_PROCESS, folder) || IsProcessRunning(GAME_PROCESS, folder))
+		if (IsProcessRunning(LAUNCHER_PROCESS, folder) || IsGameRunning(folder))
 		{
 			if (MessageBox.Show(this, "The SWTOR launcher (or the game) is still running.\n\nClose it now?",
 				    Skin.Caption(title), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
@@ -1467,10 +1471,10 @@ sealed partial class MainForm
 		ResetPatchState();
 	}
 
-	// Closes launcher.exe / swtor.exe from this game folder. False when one is still running afterwards.
+	// Closes launcher.exe and the game (either client) from this game folder. False when one is still running afterwards.
 	static bool CloseGameProcesses(string folder)
 	{
-		foreach (string name in new[] { LAUNCHER_PROCESS, GAME_PROCESS })
+		foreach (string name in GAME_PROCESSES.Prepend(LAUNCHER_PROCESS))
 			foreach (var p in Process.GetProcessesByName(name))
 				using (p)
 				{
@@ -1484,7 +1488,7 @@ sealed partial class MainForm
 					catch { }   // elevated launcher: access denied - reported below
 				}
 		Thread.Sleep(500);
-		return !IsProcessRunning(LAUNCHER_PROCESS, folder) && !IsProcessRunning(GAME_PROCESS, folder);
+		return !IsProcessRunning(LAUNCHER_PROCESS, folder) && !IsGameRunning(folder);
 	}
 
 	// ---- restore / extract / options --------------------------------------------------------------
@@ -1678,7 +1682,7 @@ sealed partial class MainForm
 			swap.Recover();
 			if (swap.State.Live == "modded")
 			{
-				bool game = IsProcessRunning(GAME_PROCESS, installFolder), launcher = IsProcessRunning(LAUNCHER_PROCESS, installFolder);
+				bool game = IsGameRunning(installFolder), launcher = IsProcessRunning(LAUNCHER_PROCESS, installFolder);
 				if (game) logger.Log("FAST SWAP: the game is running with the modded archives - they are swapped out when it closes.");
 				else if (!launcher) { logger.Log("FAST SWAP: modded archives were left in the game folder - putting the clean ones back."); swap.SwapOut(); }
 				else logger.Warning("FAST SWAP: the launcher is already open with the modded archives in place - it will repair them, and the next PLAY rebuilds the cache. Start the mod manager before the launcher to avoid this.");
@@ -1688,7 +1692,7 @@ sealed partial class MainForm
 		}
 		catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && swap.State.Live is "swapping-out" or "swapping-in" or "modded")
 		{
-			if (!IsProcessRunning(GAME_PROCESS, installFolder)) TrySwapOutNow();
+			if (!IsGameRunning(installFolder)) TrySwapOutNow();
 		}
 		catch (Exception ex) { logger.Error("FAST SWAP startup check failed: " + ex.Message); }
 		UpdateReadouts();
@@ -1767,15 +1771,16 @@ sealed partial class MainForm
 	{
 		var keys = stale.Select(s => s.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 		List<string> off = null, locked = null;
-		bool done = Mutate(null, () =>
+		var result = Mutate(null, () =>
 		{
 			off = doc.DisableStaleTargets(keys, out locked);
 			return off.Count > 0;
 		});
+		if (result == EditResult.Failed) return;
 		if (locked?.Count > 0)
 			logger.Warning($"Stale mod AUTO FIX: {locked.Count} line(s) belong to LOCKED mods and stay on - unlock them to fix: "
 			               + string.Join(", ", locked.Take(5)) + (locked.Count > 5 ? ", ..." : ""));
-		if (!done || off == null || off.Count == 0)
+		if (result == EditResult.Nothing)
 		{
 			if (locked == null || locked.Count == 0) logger.Log("Stale mod AUTO FIX: nothing to switch off (the lines are already off).");
 			return;
@@ -1791,8 +1796,12 @@ sealed partial class MainForm
 	{
 		var saved = LoadStaleAutoFix();
 		if (saved.Count == 0) { logger.Log("UNDO STALE AUTO FIX: nothing to undo."); return; }
+		// without any lines settings.txt hasn't been read yet (in use when the program started)
+		if (doc.Raw.Count == 0) { logger.Warning("UNDO STALE AUTO FIX: there are no lines in the list. Press Refresh, then try again."); return; }
 		int n = 0;
-		if (!Mutate(null, () => (n = doc.ReEnableLines(saved)) > 0))
+		var result = Mutate(null, () => (n = doc.ReEnableLines(saved)) > 0);
+		if (result == EditResult.Failed) { logger.Warning("UNDO STALE AUTO FIX: not saved, so the lines are still off. They stay remembered - try again."); return; }
+		if (result == EditResult.Nothing)
 		{
 			logger.Log("UNDO STALE AUTO FIX: none of those lines are switched off any more - list cleared.");
 			try { SaveStaleAutoFix(new()); } catch { }
@@ -1828,7 +1837,7 @@ sealed partial class MainForm
 		guardInFlight = true;
 		try
 		{
-			if (IsProcessRunning(GAME_PROCESS, folder)) return false;
+			if (IsGameRunning(folder)) return false;
 			bool launcherUp = IsProcessRunning(LAUNCHER_PROCESS, folder);
 			guard.GameDir = folder;
 			guard.BackupDir = AppPaths.BackupPath;
@@ -2017,7 +2026,7 @@ sealed partial class MainForm
 			swap.GameDir = installFolder;
 			if (swap.State.Live == "modded")
 			{
-				if (IsProcessRunning(GAME_PROCESS, installFolder)) { logger.Warning("FAST SWAP: close the game first - its archives are the cached ones."); return; }
+				if (IsGameRunning(installFolder)) { logger.Warning("FAST SWAP: close the game first - its archives are the cached ones."); return; }
 				swap.SwapOut();
 			}
 			swap.Discard();

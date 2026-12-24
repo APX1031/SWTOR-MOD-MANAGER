@@ -145,14 +145,15 @@ static class Broken
 
 	// ---- return -------------------------------------------------------------------------------------
 
-	// Puts every fixed line back where it came from. Returns how many went back.
-	public static int ReturnFixed(SettingsDocument doc, ILogger log)
+	// Puts every fixed line back where it came from. Returns how many went back; messages say where to.
+	public static int ReturnFixed(SettingsDocument doc, List<string> messages)
 	{
 		var cat = doc.FindCategory(CategoryName);
 		if (cat == null)
 		{
-			// the BROKEN category was deleted by hand: nothing left to track
-			State.Groups.Clear();
+			// the BROKEN category was deleted by hand: nothing left to track. A list without any lines is another matter:
+			// settings.txt could not be read yet (in use when the program started), and the lines are still in there
+			if (doc.Raw.Count > 0) State.Groups.Clear();
 			return 0;
 		}
 
@@ -211,7 +212,7 @@ static class Broken
 			string where = PutBack(doc, g, fixedLines);
 			foreach (var e in fixedLines) g.Lines.Remove(e);
 			returned += fixedLines.Count;
-			log.Log($"BROKEN: {fixedLines.Count} fixed line(s) returned to {where}");
+			messages.Add($"BROKEN: {fixedLines.Count} fixed line(s) returned to {where}");
 		}
 
 		State.Groups.RemoveAll(g => g.Lines.Count == 0 || FindGroupMod(doc, g.Id) == null);

@@ -356,19 +356,29 @@ sealed partial class MainForm : Form
 
 	// ---- document ---------------------------------------------------------------------------------
 
-	void ReloadDocument(bool announce, string message)
+	enum Reload { Failed, Same, Changed }
+
+	// Reads settings.txt again. Changed: another program has changed it. Failed: the list stays as it was.
+	Reload ReloadDocument(bool announce, string message)
 	{
+		var before = doc.Raw;   // Load makes a new list and leaves this one alone
 		try
 		{
-			doc.Load();
+			bool outside = doc.Load();
 			settingsStamp = ReadSettingsStamp();
 			EnforceLocks();
+			bool changed = outside && !doc.Raw.SequenceEqual(before);
+			// an undo step is a whole list: one from before an outside change would write over that change
+			if (changed && undo.Count > 0) { undo.Clear(); logger.Log("settings.txt changed outside the mod manager - undo history cleared."); }
 			RebuildTree();
 			if (announce && message != null) logger.Log(message);
+			return changed ? Reload.Changed : Reload.Same;
 		}
 		catch (Exception ex)
 		{
 			logger.Error("settings.txt could not be read - keeping the current list: " + ex.Message);
+			KeepTreeCurrent();
+			return Reload.Failed;
 		}
 	}
 
@@ -376,6 +386,7 @@ sealed partial class MainForm : Form
 	// back on and saved straight away, so the next patch always includes it.
 	void EnforceLocks()
 	{
+		var remembered = doc.RememberedLines;
 		var fixedTitles = doc.ReEnableLocked();
 		if (fixedTitles.Count == 0) return;
 		try
@@ -387,6 +398,7 @@ sealed partial class MainForm : Form
 		}
 		catch (Exception ex)
 		{
+			doc.RememberedLines = remembered;   // still off in the file, so still needed the next time
 			logger.Warning("Locked mod(s) are switched off in settings.txt and could not be switched back on: " + ex.Message);
 		}
 	}
@@ -426,10 +438,9 @@ sealed partial class MainForm : Form
 			logger.Warning("settings.txt is missing - keeping the current list. Put the file back, then press Refresh.");
 			return;
 		}
-		var before = new List<string>(doc.Raw);
-		ReloadDocument(false, null);   // Load also rescans files\
-		bool changed = !doc.Raw.SequenceEqual(before);
-		if (changed && undo.Count > 0) { undo.Clear(); logger.Log("settings.txt changed outside the mod manager - undo history cleared."); }
+		var read = ReloadDocument(false, null);   // Load also rescans files\
+		if (read == Reload.Failed) return;
+		bool changed = read == Reload.Changed;
 		RefreshIssues(false);
 		ReturnFixedBroken();
 		UpdateReadouts();
@@ -438,68 +449,93 @@ sealed partial class MainForm : Form
 		else if (changed) logger.Log($"settings.txt changed on disk - reloaded ({mods} mods in {doc.Categories.Count} categories).");
 	}
 
-	// A change made from the UI: apply it in memory, write settings.txt, rebuild the view.
-	readonly List<(List<string> Lines, string Broken, string What)> undo = new();
+	readonly List<(List<string> Lines, string Broken, Dictionary<string, List<string>> Remembered, string What)> undo = new();
 
-	bool Mutate(string description, Func<bool> change, bool recordUndo = true)
+	enum EditResult { Saved, Nothing, Failed }
+
+	// A change made from the UI: apply it in memory, write settings.txt, rebuild the view. Nothing: there was nothing to
+	// change. Failed: it could not be saved, the user has been told, and everything beside the file is as it was too.
+	EditResult Mutate(string description, Func<bool> change, bool recordUndo = true)
 	{
 		var snapshot = new List<string>(doc.Raw);
 		string brokenSnapshot = Broken.Serialize();
+		var remembered = doc.RememberedLines;
+		List<string> relocked;
 		try
 		{
 			if (!change())
 			{
 				// nothing to save: put back anything the change touched in memory
+				doc.RememberedLines = remembered;
 				if (!doc.Raw.SequenceEqual(snapshot)) doc.ReplaceAll(snapshot);
-				return false;
+				KeepTreeCurrent();
+				return EditResult.Nothing;
 			}
 			// whatever the change was (category off, undo, moving lines to BROKEN), locked mods stay on
-			var relocked = doc.ReEnableLocked();
+			relocked = doc.ReEnableLocked();
 			if (watcher != null) watcher.EnableRaisingEvents = false;
 			try { doc.Save(); settingsStamp = ReadSettingsStamp(); }
 			finally { if (watcher != null) watcher.EnableRaisingEvents = true; }
-			Broken.Save();
-			if (recordUndo)
-			{
-				undo.Add((snapshot, brokenSnapshot, description ?? "edit"));
-				if (undo.Count > 40) undo.RemoveAt(0);
-			}
-			if (description != null) logger.Log(description);
-			if (relocked.Count > 0) logger.Log("Locked, kept on: " + string.Join(", ", relocked));
-			RebuildTree();
-			RefreshIssues(false);
-			return true;
-		}
-		catch (SettingsConflictException ex)
-		{
-			Broken.Restore(brokenSnapshot);
-			undo.Clear();
-			doc.ReplaceAll(snapshot);   // the lines the tree shows, in case the file can't be read now either
-			ReloadDocument(false, null);
-			logger.Warning(ex.Message);
-			MessageBox.Show(this, ex.Message, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-			return false;
 		}
 		catch (Exception ex)
 		{
 			Broken.Restore(brokenSnapshot);
-			doc.ReplaceAll(snapshot);
-			ReloadDocument(false, null);
-			logger.Error("Could not update settings.txt: " + ex.Message);
-			MessageBox.Show(this, "settings.txt was not changed.\n\n" + ex.Message, Skin.Caption("WRITE FAILED"), MessageBoxButtons.OK, MessageBoxIcon.Error);
-			return false;
+			doc.RememberedLines = remembered;
+			doc.ReplaceAll(snapshot);   // in case the file can't be read now either
+			bool read = ReloadDocument(false, null) != Reload.Failed;
+			if (ex is SettingsConflictException)
+			{
+				string text = ex.Message + (read ? " It has been reloaded - please try again." : " It can't be read right now - press Refresh, then try again.");
+				logger.Warning(text);
+				MessageBox.Show(this, text, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+			}
+			else
+			{
+				logger.Error("Could not update settings.txt: " + ex.Message);
+				MessageBox.Show(this, (ex is SettingsHalfWrittenException ? "" : "settings.txt was not changed.\n\n") + ex.Message, Skin.Caption("WRITE FAILED"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+			}
+			return EditResult.Failed;
 		}
+		Broken.Save();
+		if (recordUndo)
+		{
+			undo.Add((snapshot, brokenSnapshot, remembered, description ?? "edit"));
+			if (undo.Count > 40) undo.RemoveAt(0);
+		}
+		if (description != null) logger.Log(description);
+		if (relocked.Count > 0) logger.Log("Locked, kept on: " + string.Join(", ", relocked));
+		RebuildTree();
+		RefreshIssues(false);
+		return EditResult.Saved;
 	}
 
 	void Undo()
 	{
 		if (isBusy) return;
 		if (undo.Count == 0) { logger.Log("Nothing to undo."); return; }
-		var (lines, brokenJson, what) = undo[^1];
-		undo.RemoveAt(undo.Count - 1);
-		var current = Broken.Serialize();
-		if (Mutate("Undone: " + what, () => { doc.ReplaceAll(lines); Broken.Restore(brokenJson); return true; }, recordUndo: false)) return;
-		Broken.Restore(current);
+		var (lines, brokenJson, remembered, what) = undo[^1];
+		var result = Mutate("Undone: " + what, () =>
+		{
+			doc.ReplaceAll(lines);
+			Broken.Restore(brokenJson);
+			doc.RememberedLines = remembered;
+			return true;
+		}, recordUndo: false);
+		// a step that could not be saved stays, or the next undo would take back two changes at once
+		if (result == EditResult.Saved) undo.RemoveAt(undo.Count - 1);
+	}
+
+	// settings.txt can be read again while a window is open or during a drag. What the user picked is then an old object
+	// that points at lines of something else, so it has to be found in the new list. Null if it isn't there any more.
+	ModEntry StillThere(ModEntry mod) => doc.FindAgain(mod) ?? TellGone<ModEntry>(mod.DisplayTitle);
+	ModCategory StillThere(ModCategory cat) => doc.FindAgain(cat) ?? TellGone<ModCategory>(cat.DisplayName);
+
+	T TellGone<T>(string name) where T : class
+	{
+		string text = $"settings.txt was read again in the meantime, and \"{name}\" is gone or reads differently now. Nothing was changed.";
+		logger.Warning(text);
+		MessageBox.Show(this, text, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+		return null;
 	}
 
 	// ---- reorganising ---------------------------------------------------------------------------------
@@ -509,27 +545,31 @@ sealed partial class MainForm : Form
 		if (isBusy) return;
 		if (src.Tag is ModEntry mod)
 		{
-			ModCategory cat;
-			int index;
-			if (target.Tag is ModCategory c) { cat = c; index = int.MaxValue; }
-			else if (target.Tag is ModEntry t) { cat = t.Category; index = cat.Mods.IndexOf(t) + (pos == ModTree.DropPos.After ? 1 : 0); }
-			else return;
-			MoveModTo(mod, cat, index);
+			if ((mod = StillThere(mod)) == null) return;
+			if (target.Tag is ModCategory c)
+			{
+				if ((c = StillThere(c)) != null) MoveModTo(mod, c, int.MaxValue);
+			}
+			else if (target.Tag is ModEntry t && (t = StillThere(t)) != null)
+				MoveModTo(mod, t.Category, t.Category.Mods.IndexOf(t) + (pos == ModTree.DropPos.After ? 1 : 0));
 		}
 		else if (src.Tag is ModCategory sc && target.Tag is ModCategory tc)
 		{
+			if ((sc = StillThere(sc)) == null || (tc = StillThere(tc)) == null) return;
 			int index = doc.Categories.IndexOf(tc) + (pos == ModTree.DropPos.After ? 1 : 0);
 			string where = pos == ModTree.DropPos.After ? "after " + tc.DisplayName : "before " + tc.DisplayName;
 			var before = doc.Winners();
 			string key = sc.Key;
-			Mutate($"Category {sc.DisplayName} moved {where}", () =>
+			int winners = 0;
+			var result = Mutate($"Category {sc.DisplayName} moved {where}", () =>
 			{
 				if (!doc.MoveCategory(key, index)) return false;
-				WarnWinners(before);
+				winners = doc.WinnerChanges(before);
 				tree.SelectedNode = null;
 				ui.Selected = "C" + key;
 				return true;
 			});
+			if (result == EditResult.Saved) WarnWinners(winners);
 		}
 	}
 
@@ -539,10 +579,11 @@ sealed partial class MainForm : Form
 		string display = mod.DisplayTitle, modKey = mod.Key, catKey = cat.Key, catName = cat.DisplayName;
 		bool sameCat = mod.Category.Key == catKey;
 		var before = doc.Winners();
-		Mutate(sameCat ? $"Reordered \"{display}\" in {catName}" : $"Moved \"{display}\" to {catName}", () =>
+		int winners = 0;
+		var result = Mutate(sameCat ? $"Reordered \"{display}\" in {catName}" : $"Moved \"{display}\" to {catName}", () =>
 		{
 			if (!doc.MoveModTo(modKey, catKey, index)) return false;
-			WarnWinners(before);
+			winners = doc.WinnerChanges(before);
 			if (!ui.Expanded.Contains(catKey)) ui.Expanded.Add(catKey);
 			var landed = doc.FindCategory(catKey)?.Mods;
 			var pick = landed?.Where(m => m.Title == title).OrderBy(m => Math.Abs(landed.IndexOf(m) - Math.Min(index, landed.Count - 1))).FirstOrDefault();
@@ -550,11 +591,11 @@ sealed partial class MainForm : Form
 			ui.Selected = pick == null ? "C" + catKey : "M" + pick.Key;
 			return true;
 		});
+		if (result == EditResult.Saved) WarnWinners(winners);
 	}
 
-	void WarnWinners(Dictionary<string, string> before)
+	void WarnWinners(int changed)
 	{
-		int changed = doc.WinnerChanges(before);
 		if (changed > 0)
 			logger.Warning($"{changed} game path(s) are now replaced by a different line - the File Changer uses the first line it finds. Ctrl+Z undoes this.");
 	}
@@ -562,11 +603,11 @@ sealed partial class MainForm : Form
 	void SortAll(SettingsDocument.SortMode mode, string label)
 	{
 		if (isBusy) return;
-		var before = doc.Winners();
-		var snapshot = new List<string>(doc.Raw);
-		int moved = doc.Sort(mode, Broken.CategoryName);
-		int changed = doc.WinnerChanges(before);
-		doc.ReplaceAll(snapshot);
+		// tried out on a copy, so that the list and the tree stay as they are until the answer
+		var trial = new SettingsDocument(doc.Path);
+		trial.ReplaceAll(doc.Raw);
+		int moved = trial.Sort(mode, Broken.CategoryName);
+		int changed = trial.WinnerChanges(doc.Winners());
 		if (moved == 0) { logger.Log("Already in " + label + " order."); return; }
 		string warn = changed > 0
 			? $"\n\nHeads up: {changed} game path(s) are replaced by more than one line. The File Changer uses the FIRST line it finds, so after sorting a different line wins for those."
@@ -623,13 +664,16 @@ sealed partial class MainForm : Form
 		try
 		{
 			int returned = 0;
-			Mutate(null, () =>
+			var messages = new List<string>();
+			var result = Mutate(null, () =>
 			{
 				var before = new List<string>(doc.Raw);
-				returned = Broken.ReturnFixed(doc, logger);
+				returned = Broken.ReturnFixed(doc, messages);
 				return returned > 0 || !doc.Raw.SequenceEqual(before);   // also: an emptied BROKEN category is removed
 			});
+			if (result == EditResult.Failed) return;
 			Broken.Save();
+			foreach (string m in messages) logger.Log(m);
 			if (returned > 0) logger.Log($"BROKEN: {returned} fixed line(s) returned home, {Broken.Waiting} still waiting.");
 			else if (announceNone) logger.Log($"BROKEN: nothing fixed yet ({Broken.Waiting} line(s) waiting).");
 		}
@@ -658,10 +702,19 @@ sealed partial class MainForm : Form
 		return false;
 	}
 
+	SLine[] treeLines;   // the reading of the list the tree was built from
+
+	// Every reading of the list makes new objects. A click on a row that holds an older one would change wrong lines.
+	void KeepTreeCurrent()
+	{
+		if (treeLines != doc.Lines) RebuildTree();
+	}
+
 	void RebuildTree()
 	{
-		string selectedKey = SelectedKey() ?? ui.Selected;
-		string topKey = tree.TopNode == null ? null : KeyOf(tree.TopNode);
+		treeLines = doc.Lines;
+		var selected = tree.SelectedNode != null ? PlaceOf(tree.SelectedNode) : (ui.Selected, 0);
+		var top = PlaceOf(tree.TopNode);
 		string q = search.Text.Trim();
 		int mode = filter.SelectedIndex;
 		bool filtering = q.Length > 0 || mode != 0;
@@ -681,10 +734,8 @@ sealed partial class MainForm : Form
 				tree.Nodes.Add(cn);
 				if (filtering || ui.Expanded.Contains(c.Key)) cn.Expand();
 			}
-			var sel = FindNode(selectedKey);
-			if (sel != null) tree.SelectedNode = sel;
-			var top = FindNode(topKey);
-			if (top != null) try { tree.TopNode = top; } catch { }
+			if (FindNode(selected) is { } sel) tree.SelectedNode = sel;
+			if (FindNode(top) is { } first) try { tree.TopNode = first; } catch { }
 		}
 		finally { tree.EndUpdate(); }
 
@@ -699,16 +750,17 @@ sealed partial class MainForm : Form
 	static string KeyOf(TreeNode n) => n?.Tag switch { ModEntry m => "M" + m.Key, ModCategory c => "C" + c.Key, _ => null };
 	string SelectedKey() => KeyOf(tree.SelectedNode);
 
-	TreeNode FindNode(string key)
+	// two categories can have the same name, and then they have the same key: Nth says which of them it is
+	(string Key, int Nth) PlaceOf(TreeNode n) => (KeyOf(n), NodesWith(KeyOf(n)).TakeWhile(x => x != n).Count());
+
+	TreeNode FindNode((string Key, int Nth) place)
 	{
-		if (key == null) return null;
-		foreach (TreeNode c in tree.Nodes)
-		{
-			if (KeyOf(c) == key) return c;
-			foreach (TreeNode m in c.Nodes) if (KeyOf(m) == key) return m;
-		}
-		return null;
+		var same = NodesWith(place.Key).ToList();
+		return same.Skip(place.Nth).FirstOrDefault() ?? same.FirstOrDefault();
 	}
+
+	IEnumerable<TreeNode> NodesWith(string key) => key == null ? Enumerable.Empty<TreeNode>() :
+		tree.Nodes.Cast<TreeNode>().SelectMany(c => c.Nodes.Cast<TreeNode>().Prepend(c)).Where(n => KeyOf(n) == key);
 
 	ModEntry SelectedMod => tree.SelectedNode?.Tag as ModEntry;
 	ModCategory SelectedCategory => tree.SelectedNode?.Tag as ModCategory ?? SelectedMod?.Category;
@@ -832,7 +884,7 @@ sealed partial class MainForm : Form
 			    if (doc.SetLineActive(line, !line.Active) == 0) return false;
 			    doc.Reparse();
 			    return true;
-		    }))
+		    }) == EditResult.Saved)
 		{
 			try { lines.TopIndex = Math.Min(keepTop, Math.Max(0, lines.Items.Count - 1)); } catch { }
 		}
@@ -850,6 +902,7 @@ sealed partial class MainForm : Form
 				"TITLE", current);
 			if (v == null) return;
 			if (SettingsDocument.CleanTitle(v).Length == 0) { MessageBox.Show(this, "The title cannot be empty.", "RENAME", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+			if ((mod = StillThere(mod)) == null) return;
 			string old = mod.DisplayTitle;
 			string catKey = mod.Category.Key, oldTitle = mod.Title;
 			Mutate($"Renamed \"{old}\" to \"{SettingsDocument.CleanTitle(v)}\"", () =>
@@ -864,6 +917,7 @@ sealed partial class MainForm : Form
 		{
 			string v = InputDialog.Ask(this, "RENAME", "RENAME CATEGORY", "Saved to settings.txt; the dashes around the name are kept.", "CATEGORY", cat.Name);
 			if (v == null || SettingsDocument.CleanTitle(v).Trim('-').Trim().Length == 0) return;
+			if ((cat = StillThere(cat)) == null) return;
 			string oldKey = cat.Key;
 			string clean = SettingsDocument.CleanTitle(v).Trim('-').Trim();
 			Mutate($"Category \"{cat.Name}\" renamed to \"{clean}\"", () =>
@@ -894,7 +948,7 @@ sealed partial class MainForm : Form
 			("NOTE", mod.Note));
 		if (d.ShowDialog(this) != DialogResult.OK) return;
 		string note = SettingsDocument.CleanNote(d.Value());
-		if (note == mod.Note) return;
+		if (note == mod.Note || (mod = StillThere(mod)) == null) return;
 		string title = mod.Untitled ? SettingsDocument.CleanTitle(mod.DisplayTitle.Replace("·", "-")) : mod.Title;
 		Mutate(note.Length == 0 ? $"Note removed: {mod.DisplayTitle}" : $"Note saved: {mod.DisplayTitle}", () =>
 		{
@@ -1030,6 +1084,7 @@ sealed partial class MainForm : Form
 			    $"Remove \"{mod.DisplayTitle}\" from settings.txt?\n\n{mod.End - mod.Start} line(s) will be deleted from settings.txt. Files in files\\ are NOT touched, and a backup of settings.txt is kept (footer: SETTINGS BACKUPS).\n\nTo just turn it off, disable it instead.",
 			    Skin.Caption("REMOVE MOD"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
 			return;
+		if ((mod = StillThere(mod)) == null) return;
 		string title = mod.DisplayTitle;
 		Mutate($"Removed from settings.txt: {title}", () => { doc.RemoveMod(mod); return true; });
 	}
@@ -1191,7 +1246,7 @@ sealed partial class MainForm : Form
 		doc.ScanFilesFolder();
 
 		string catKey = cat?.Key ?? catName;
-		bool ok = Mutate($"Imported \"{pkg.Name}\" into {cat?.DisplayName ?? catName}: {groups.Sum(g => g.Lines.Count)} line(s) in {groups.Count} mod(s)", () =>
+		var result = Mutate($"Imported \"{pkg.Name}\" into {cat?.DisplayName ?? catName}: {groups.Sum(g => g.Lines.Count)} line(s) in {groups.Count} mod(s)", () =>
 		{
 			if (cat == null) doc.AddCategory(catName);
 			var target = doc.FindCategory(catKey) ?? throw new InvalidOperationException("category not found after adding it");
@@ -1207,7 +1262,7 @@ sealed partial class MainForm : Form
 			ui.Selected = last == null ? null : "M" + last.Key;
 			return true;
 		});
-		if (!ok) return;
+		if (result != EditResult.Saved) return;
 		ui.LastImportCategory = catKey;
 		if (dlg.KeepProjectCopy) pkg.KeepProjectCopy(logger);
 	}

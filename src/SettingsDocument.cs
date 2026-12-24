@@ -63,6 +63,8 @@ sealed class ModEntry
 	public readonly List<SLine> Directives = new();
 	public readonly List<SLine> Extra = new();   // comment / inert lines inside the block
 	public string Key = "";
+	public string TitleKey = "";          // category and title: the same for mods with the same title
+	public string MemoryKey = "";         // for the lines remembered while it is off; unlike Key never used twice
 
 	public bool Untitled => TitleIndex < 0;
 	// locked: always on. Stored as a "## MOD MANAGER: LOCKED" comment inside the mod's block, so it moves,
@@ -98,7 +100,15 @@ sealed class ModEntry
 
 sealed class SettingsConflictException : Exception
 {
-	public SettingsConflictException() : base("settings.txt was changed on disk by something else. It has been reloaded - please try again.") { }
+	public SettingsConflictException() : base("settings.txt was changed on disk by something else.") { }
+}
+
+// the one failed save that leaves settings.txt changed
+sealed class SettingsHalfWrittenException : Exception
+{
+	public SettingsHalfWrittenException(string copy, Exception cause) : base(
+		"settings.txt could only be written in part, and its old text could not be put back: " + cause.Message + "\n\n" +
+		(copy == null ? "A copy of the list from before this change could not be saved either." : "The list from before this change is saved here. Copy it over settings.txt:\n" + copy), cause) { }
 }
 
 sealed class SettingsDocument
@@ -115,7 +125,8 @@ sealed class SettingsDocument
 	Encoding encoding = new UTF8Encoding(false);
 	string newline = "\r\n";
 	bool trailingNewline = true;
-	string loadedText;
+	byte[] onDisk;                        // settings.txt as last read or written here; null: not read yet
+	bool fileSeen;
 	bool backedUpThisSession;
 
 	readonly HashSet<string> filesPresent = new(StringComparer.OrdinalIgnoreCase);
@@ -124,10 +135,15 @@ sealed class SettingsDocument
 
 	// ---- load ----------------------------------------------------------------------------------
 
-	public void Load()
+	// True: the file is not what was last read or written here (another program changed it, or this is the first time).
+	public bool Load()
 	{
-		if (!System.IO.File.Exists(Path)) System.IO.File.WriteAllText(Path, "");
+		// an empty file is only for the very first start. After that a missing file was moved or is just being
+		// replaced, and an empty one in its place would be taken for the list
+		if (System.IO.File.Exists(Path)) fileSeen = true;
+		else if (!fileSeen) System.IO.File.WriteAllText(Path, "");
 		byte[] bytes = ReadShared(Path);
+		fileSeen = true;
 		bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
 		string text;
 		try
@@ -141,7 +157,8 @@ sealed class SettingsDocument
 			text = Encoding.Latin1.GetString(bytes);
 			encoding = Encoding.Latin1;
 		}
-		loadedText = text;
+		bool outside = !IsOnDisk(bytes);
+		onDisk = bytes;
 		newline = text.Contains("\r\n") ? "\r\n" : text.Contains('\n') ? "\n" : "\r\n";
 		trailingNewline = text.Length == 0 || text.EndsWith("\n");
 
@@ -150,7 +167,10 @@ sealed class SettingsDocument
 		Raw = lines;
 		ScanFilesFolder();
 		Reparse();
+		return outside;
 	}
+
+	bool IsOnDisk(byte[] bytes) => onDisk != null && bytes.AsSpan().SequenceEqual(onDisk);
 
 	static byte[] ReadShared(string path)
 	{
@@ -311,6 +331,7 @@ sealed class SettingsDocument
 		if (Categories[0].Mods.Count == 0) Categories.RemoveAt(0);
 
 		// stable keys so the tree can keep its selection across reloads
+		var namesakes = new Dictionary<string, int>();
 		foreach (var c in Categories)
 		{
 			var seen = new Dictionary<string, int>();
@@ -319,6 +340,11 @@ sealed class SettingsDocument
 				string baseKey = m.Untitled ? "@" + (m.Directives.FirstOrDefault()?.Raw.TrimStart(';') ?? "") : m.Title;
 				seen[baseKey] = seen.TryGetValue(baseKey, out int n) ? n + 1 : 0;
 				m.Key = c.Key + "\u0001" + baseKey + "\u0001" + seen[baseKey];
+				if (m.IsNote) continue;
+				// two mods can have the same title, and two categories the same name: the later ones get a number
+				m.TitleKey = c.Key + "\u0001" + (m.Untitled ? m.Key : m.Title);
+				namesakes[m.TitleKey] = namesakes.TryGetValue(m.TitleKey, out int k) ? k + 1 : 0;
+				m.MemoryKey = namesakes[m.TitleKey] == 0 ? m.TitleKey : m.TitleKey + "\u0001" + namesakes[m.TitleKey];
 			}
 		}
 
@@ -384,6 +410,25 @@ sealed class SettingsDocument
 	public IEnumerable<ModEntry> AllMods => Categories.SelectMany(c => c.Mods);
 	public ModCategory FindCategory(string key) => Categories.FirstOrDefault(c => c.Key == key);
 	public ModEntry FindMod(string key) => AllMods.FirstOrDefault(m => m.Key == key);
+
+	// The same mod or category after the list may have been read again (while a window was open, during a drag): the
+	// object from before points at lines that can belong to something else now. Null if it is gone or reads differently.
+	public ModEntry FindAgain(ModEntry mod)
+	{
+		if (AllMods.Contains(mod)) return mod;
+		var same = AllMods.Where(m => m.Category.Key == mod.Category.Key && Text(m).SequenceEqual(Text(mod))).ToList();
+		return same.FirstOrDefault(m => m.Start == mod.Start) ?? (same.Count == 1 ? same[0] : null);
+
+		static IEnumerable<string> Text(ModEntry m) =>
+			m.Directives.Concat(m.Extra).OrderBy(l => l.Index).Select(l => l.Raw).Prepend(m.Note).Prepend(m.Untitled ? null : m.Title);
+	}
+
+	public ModCategory FindAgain(ModCategory cat)
+	{
+		if (Categories.Contains(cat)) return cat;
+		var same = Categories.Where(c => c.Key == cat.Key).ToList();
+		return same.FirstOrDefault(c => c.HeaderIndex == cat.HeaderIndex) ?? (same.Count == 1 ? same[0] : null);
+	}
 
 	// ---- the File Changer's own parse, for patching -------------------------------------------
 
@@ -456,15 +501,11 @@ sealed class SettingsDocument
 	public void Save()
 	{
 		// refuse to clobber an edit made in Notepad (or by the File Changer) since we loaded
-		string disk;
-		try
-		{
-			byte[] bytes = ReadShared(Path);
-			int skip = encoding is UTF8Encoding && bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
-			disk = encoding.GetString(bytes, skip, bytes.Length - skip);
-		}
+		byte[] disk;
+		try { disk = ReadShared(Path); }
+		catch (FileNotFoundException ex) { throw new IOException("settings.txt is missing. Put the file back, then press Refresh.", ex); }
 		catch (Exception ex) { throw new IOException("Could not re-read settings.txt before saving: " + ex.Message, ex); }
-		if (disk != loadedText) throw new SettingsConflictException();
+		if (!IsOnDisk(disk)) throw new SettingsConflictException();
 
 		if (!backedUpThisSession)
 		{
@@ -473,26 +514,89 @@ sealed class SettingsDocument
 		}
 
 		string text = string.Join(newline, Raw) + (trailingNewline && Raw.Count > 0 ? newline : "");
+		byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
 		for (int attempt = 0; ; attempt++)
 		{
 			try
 			{
-				System.IO.File.WriteAllText(Path, text, encoding);
+				// Nobody else can write while this is open. So look once more first: an editor may have saved since the
+				// look above, above all if it kept the file busy and this is not the first attempt.
+				using var file = new FileStream(Path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 0);
+				var old = new byte[file.Length];
+				file.ReadExactly(old);
+				if (!IsOnDisk(old)) throw new SettingsConflictException();
+				Overwrite(file, old, bytes);
+				// onto the disk now: after a power cut the file could be a mix of the old and the new text
+				try { file.Flush(flushToDisk: true); } catch { }
 				break;
 			}
 			catch (IOException) when (attempt < 5) { System.Threading.Thread.Sleep(100); }
 		}
-		loadedText = text;
+		onDisk = bytes;
+		SaveMemory();
+	}
+
+	// The new text over the old one. If that fails, the old text goes back, so that the file is as it was. All in one
+	// write: if another program has locked any part of the file, it fails before the first byte is changed.
+	internal static void Overwrite(Stream file, byte[] old, byte[] text)
+	{
+		try
+		{
+			file.Position = 0;
+			file.Write(text);
+			file.SetLength(text.Length);
+		}
+		catch (Exception ex)
+		{
+			for (int attempt = 0; !PutBack(file, old); attempt++)
+			{
+				if (attempt == 5) throw new SettingsHalfWrittenException(KeepCopy(old), ex);
+				System.Threading.Thread.Sleep(100);
+			}
+			throw;
+		}
+	}
+
+	static bool PutBack(Stream file, byte[] old)
+	{
+		try
+		{
+			var now = new byte[file.Length];
+			file.Position = 0;
+			file.ReadExactly(now);
+			if (now.AsSpan().SequenceEqual(old)) return true;   // nothing was written
+			file.Position = 0;
+			file.Write(old);
+			file.SetLength(old.Length);
+			return true;
+		}
+		catch { return false; }
+	}
+
+	static string KeepCopy(byte[] list)
+	{
+		try
+		{
+			string copy = NewBackupPath();
+			System.IO.File.WriteAllBytes(copy, list);
+			return copy;
+		}
+		catch { return null; }
+	}
+
+	static string NewBackupPath()
+	{
+		string dir = AppPaths.Data("settings_backups");
+		Directory.CreateDirectory(dir);
+		return System.IO.Path.Combine(dir, "settings_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
 	}
 
 	public string BackupNow()
 	{
-		string dir = AppPaths.Data("settings_backups");
-		Directory.CreateDirectory(dir);
-		string dest = System.IO.Path.Combine(dir, "settings_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+		string dest = NewBackupPath();
 		System.IO.File.Copy(Path, dest, overwrite: true);
 		// keep the newest 25 of our own backups; nothing else in that folder is ever touched
-		foreach (var old in new DirectoryInfo(dir).GetFiles("settings_*.txt").OrderByDescending(f => f.Name).Skip(25))
+		foreach (var old in new FileInfo(dest).Directory.GetFiles("settings_*.txt").OrderByDescending(f => f.Name).Skip(25))
 			try { old.Delete(); } catch { }
 		return dest;
 	}
@@ -521,7 +625,7 @@ sealed class SettingsDocument
 		if (title.Length == 0) title = CleanTitle(mod.DisplayTitle.Replace("·", "-"));
 		if (mod.Untitled) Raw.Insert(mod.Start, TitleLine(title, note));
 		else Raw[mod.TitleIndex] = TitleLine(title, note);
-		Reparse();
+		ReparseMoved(AllMods);
 	}
 
 	public void RenameCategory(ModCategory cat, string name)
@@ -530,7 +634,7 @@ sealed class SettingsDocument
 		if (name.Length == 0 || cat.Implicit) return;
 		var m = HeaderRx.Match(Raw[cat.HeaderIndex].TrimEnd());
 		Raw[cat.HeaderIndex] = m.Success ? m.Groups[1].Value + name + m.Groups[3].Value : HeaderLine(name);
-		Reparse();
+		ReparseMoved(AllMods);
 	}
 
 	static string HeaderLine(string name) => "#" + new string('-', 72) + name + new string('-', 72);
@@ -594,7 +698,7 @@ sealed class SettingsDocument
 	{
 		Raw.RemoveRange(mod.Start, mod.End - mod.Start);
 		CollapseBlanks(mod.Start);
-		Reparse();
+		ReparseMoved(AllMods.Where(m => m != mod));
 	}
 
 	public void MoveMod(ModEntry mod, string targetCategoryKey) => MoveModTo(mod.Key, targetCategoryKey, int.MaxValue);
@@ -689,7 +793,7 @@ sealed class SettingsDocument
 			o.AddRange(footer);
 		}
 		Raw = o;
-		Reparse();
+		ReparseMoved(cats.SelectMany(c => c.Mods).Select(m => m.Mod));
 	}
 
 	// index = position in the target category's current mod list to insert before (int.MaxValue = end)
@@ -786,7 +890,7 @@ sealed class SettingsDocument
 			int at = mod.Untitled ? mod.Directives[0].Index + 1 : mod.TitleIndex + 1;
 			Raw.Insert(at, LockLine);
 			Reparse();
-			var again = FindMod(mod.Key) ?? AllMods.FirstOrDefault(m => m.Start == mod.Start);
+			var again = AllMods.FirstOrDefault(m => m.Start == mod.Start);   // by its place: a key can fit two mods
 			if (again != null && again.State == ModState.Off) SetModActive(again, true);
 		}
 		else
@@ -801,14 +905,10 @@ sealed class SettingsDocument
 	// Switches every locked mod that is off back on; returns their titles.
 	public List<string> ReEnableLocked()
 	{
-		var titles = new List<string>();
-		foreach (string key in AllMods.Where(m => m.Locked && m.State == ModState.Off).Select(m => m.Key).ToList())
-		{
-			var m = FindMod(key);
-			if (m == null || m.State != ModState.Off) continue;
-			if (SetModActive(m, true) > 0) titles.Add(m.DisplayTitle);
-		}
-		return titles;
+		// not by key: with two categories of the same name a key can fit two mods
+		var off = AllMods.Where(m => m.Locked && m.State == ModState.Off).ToList();
+		if (off.Count > 0) SetModsActive(off, true);
+		return off.Select(m => m.DisplayTitle).ToList();
 	}
 
 	// ---- AUTO FIX for mods older than the game (see StaleListCheck) ------------------------------
@@ -865,59 +965,123 @@ sealed class SettingsDocument
 
 	static readonly string MemoryFile = AppPaths.Data("toggle_memory.json");
 	Dictionary<string, List<string>> memory;
+	string memoryOnDisk;
 
 	Dictionary<string, List<string>> Memory
 	{
 		get
 		{
 			if (memory != null) return memory;
-			try { memory = System.IO.File.Exists(MemoryFile) ? JsonSerializer.Deserialize<Dictionary<string, List<string>>>(System.IO.File.ReadAllText(MemoryFile)) : null; }
-			catch { memory = null; }
+			memoryOnDisk = "{}";
+			try
+			{
+				if (System.IO.File.Exists(MemoryFile))
+				{
+					string json = System.IO.File.ReadAllText(MemoryFile);
+					memory = JsonSerializer.Deserialize<Dictionary<string, List<string>>>(json)?.Where(e => e.Value != null && !e.Value.Contains(null)).ToDictionary(e => e.Key, e => e.Value);
+					memoryOnDisk = json;
+				}
+			}
+			catch { }
 			return memory ??= new();
 		}
 	}
 
-	void SaveMemory()
+	// What is remembered now, to put back if a change isn't saved, and with an undo. The lists in it never change.
+	public Dictionary<string, List<string>> RememberedLines
 	{
-		try { System.IO.File.WriteAllText(MemoryFile, JsonSerializer.Serialize(Memory)); } catch { }
+		get => new(Memory);
+		set => memory = new(value);
 	}
 
-	static string MemKey(ModEntry m) => m.Category.Key + "\u0001" + (m.Untitled ? m.Key : m.Title);
+	// only after settings.txt itself is saved
+	void SaveMemory()
+	{
+		string json = JsonSerializer.Serialize(Memory);
+		if (json == memoryOnDisk) return;
+		try { System.IO.File.WriteAllText(MemoryFile, json); memoryOnDisk = json; } catch { }
+	}
 
 	public int SetModActive(ModEntry mod, bool active) => SetModsActive(new[] { mod }, active);
 
 	// several mods with one parse at the end: with a long settings.txt, one per mod adds up to half a minute
 	public int SetModsActive(IEnumerable<ModEntry> mods, bool active)
 	{
-		int changed = mods.Sum(m => SwitchLines(m, active));
+		PlaceEntries();
+		var its = mods.Where(m => m.Directives.Any(d => d.Active != active)).Select(m => (Mod: m, Remembered: Memory.GetValueOrDefault(m.MemoryKey))).ToList();
+		Forget(its.Select(i => i.Mod).ToList());
+		int changed = its.Sum(i => SwitchLines(i.Mod, active, i.Remembered));
 		if (changed > 0) Reparse();
 		return changed;
 	}
 
-	int SwitchLines(ModEntry mod, bool active)
+	static string Plain(string raw) => raw.TrimStart(';').TrimStart();
+
+	// Is any of these lines one of this mod? What is remembered under its title can also be about another one that had the title before.
+	static bool About(ModEntry mod, List<string> lines) => mod.Directives.Select(d => Plain(d.Raw)).ToHashSet().Overlaps(lines.Select(Plain));
+
+	// These mods are switched, moved or removed: everything remembered about them so far is out of date, also what an older version
+	// or a change in an editor left under another title or number. Only what another mod holds stays.
+	void Forget(ICollection<ModEntry> mods)
+	{
+		if (mods.Count == 0 || Memory.Count == 0) return;
+		var lines = mods.SelectMany(m => m.Directives).Select(d => Plain(d.Raw)).ToHashSet();
+		var others = AllMods.Except(mods).ToLookup(m => m.MemoryKey);
+		foreach (var e in Memory.Where(e => lines.Overlaps(e.Value.Select(Plain)) && !others[e.Key].Any(m => About(m, e.Value))).ToList()) Memory.Remove(e.Key);
+	}
+
+	// Mods with the same title are told apart by a number. That changes when one of them is removed, renamed or moved, and up to
+	// 1.0.10 they all shared one entry. So before anything is switched or moved, each entry goes to the mod that is off and has its lines.
+	void PlaceEntries()
+	{
+		static bool Has(ModEntry m, List<string> lines) => !lines.Select(Plain).Except(m.Directives.Select(d => Plain(d.Raw))).Any();
+		static bool Fits(ModEntry m, List<string> lines) => m.State == ModState.Off && Has(m, lines);
+		var byTitle = AllMods.Where(m => !m.IsNote).ToLookup(m => m.TitleKey);
+		foreach (var entries in Memory.GroupBy(e => byTitle.Contains(e.Key) ? e.Key : e.Key[..Math.Max(e.Key.LastIndexOf('\u0001'), 0)]).ToList())
+		{
+			var same = byTitle[entries.Key].ToList();
+			if (same.Count == 0 || same.Count == 1 && entries.All(e => e.Key == entries.Key)) continue;   // nothing to mix up
+			var astray = entries.Where(e => !same.Any(m => m.MemoryKey == e.Key && Fits(m, e.Value))).ToList();
+			foreach (var e in astray) Memory.Remove(e.Key);
+			astray.RemoveAll(e => same.Find(m => Fits(m, e.Value) && !Memory.ContainsKey(m.MemoryKey)) is { } to && Memory.TryAdd(to.MemoryKey, e.Value));
+			// the others stay where they are, except when only another mod has those lines: it is on, or has an entry, so this one is out of date
+			foreach (var e in astray)
+				if (same.Any(m => m.MemoryKey == e.Key && Has(m, e.Value)) || !same.Any(m => Has(m, e.Value))) Memory.TryAdd(e.Key, e.Value);
+		}
+	}
+
+	// Reparse after mods got another title, category or place, or were removed: what a mod remembers while it is off goes with it.
+	// mods: as they were before, in the order they have now.
+	void ReparseMoved(IEnumerable<ModEntry> mods)
+	{
+		PlaceEntries();
+		var before = mods.ToList();
+		var own = before.Select(m => Memory.TryGetValue(m.MemoryKey, out var lines) && About(m, lines) ? lines : null).ToList();
+		Forget(AllMods.Except(before).ToList());   // the removed ones
+		Reparse();
+		var now = AllMods.ToList();
+		if (!now.Select(m => m.Directives.Count).SequenceEqual(before.Select(m => m.Directives.Count))) return;   // no telling which is which
+		var moved = Enumerable.Range(0, now.Count).Where(i => now[i].MemoryKey != before[i].MemoryKey).ToList();
+		Forget(moved.Select(i => now[i]).ToList());
+		foreach (int i in moved)
+			if (own[i] != null) Memory[now[i].MemoryKey] = own[i];
+	}
+
+	int SwitchLines(ModEntry mod, bool active, List<string> remembered)
 	{
 		int changed = 0;
 		if (!active)
 		{
 			var on = mod.Directives.Where(d => d.Active).Select(d => d.Raw).ToList();
-			if (on.Count == 0) return 0;
 			// alternatives (several lines for one target, only one on) come back the same way
-			if (on.Count < mod.Directives.Count) Memory[MemKey(mod)] = on;
-			else Memory.Remove(MemKey(mod));
-			SaveMemory();
+			if (on.Count < mod.Directives.Count) Memory[mod.MemoryKey] = on;
 			foreach (var d in mod.Directives) changed += SetLineActive(d, false);
 		}
 		else
 		{
-			var disabled = mod.Directives.Where(d => !d.Active).ToList();
-			if (disabled.Count == 0) return 0;
-			if (Memory.TryGetValue(MemKey(mod), out var remembered))
-			{
-				foreach (var d in disabled)
-					if (remembered.Contains(d.Raw.TrimStart(';').TrimStart())) changed += SetLineActive(d, true);
-				Memory.Remove(MemKey(mod));
-				SaveMemory();
-			}
+			// a set: a list would have to be searched for every line, half a minute with 56,000 of them
+			var back = remembered?.Select(Plain).ToHashSet() ?? new();
+			foreach (var d in mod.Directives.Where(d => back.Contains(Plain(d.Raw)))) changed += SetLineActive(d, true);
 			if (changed == 0)
 			{
 				// nothing remembered: turn lines on, but only the first line per target, since the

@@ -1,9 +1,44 @@
-# SWTOR Mod Manager 1.0.10
+# SWTOR Mod Manager 1.0.11
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.10
+## What's new in 1.0.11
+
+- **Fix: the DirectX 12 version of the game wasn't noticed.** If you started the game with DirectX 12 (the arrow next
+  to PLAY in the launcher), the mod manager thought no game was running. It didn't put the original game files back
+  when you closed the game, so the launcher could find the modded ones. **Open launcher** wasn't locked while you
+  played, and if you left the mod manager open, it didn't offer to apply your mods the next time. Now it notices both
+  versions of the game.
+- **If you've already played with DirectX 12:** close the launcher and the mod manager, put the new version in your
+  old mod manager folder, and start it before you open the launcher again. It then puts the original game files back.
+  If the game doesn't start any more, choose **Tools ▾ → Check game archives**.
+- **On Steam, if the game's been updated since you played with DirectX 12:** some of the files it puts back are too
+  old. After that first start, delete the `backup` folder in your mod manager folder and let Steam verify the game
+  files.
+
+The rest is about settings.txt, the file your mod list is saved in. Some of these needed a bit of bad luck: another
+program, like a text editor, an antivirus or a sync tool, was using the file right when you clicked.
+
+- **Fix: mods with the same name got mixed up.** If you had some lines of a mod switched off and another mod in the
+  same category had the same name, turning the category off and on could switch those lines back on. A lock could
+  also work on the wrong mod if two categories had the same name.
+- **Fix: a mod could come back with the wrong file.** Some mods have several versions of one file, and you pick which
+  one is on. Switching such a mod off and on, pressing Ctrl+Z and switching it on again could pick another version.
+- **Fix: a mod forgot which of its lines you'd left off** if you renamed it, moved it or renamed its category while
+  the whole mod was off. When you switched the mod back on, those lines came on too.
+- **Fix: switching on a very long mod was slow** if you'd left a few of its lines off. With 56,000 lines it took over
+  half a minute. Now it takes about a second.
+- **Fix: Ctrl+Z could take back too much.** If an undo couldn't be saved, it was lost, and the next one took back two
+  changes at once. **Tools ▾ → Undo stale auto fix** could lose its list the same way. Ctrl+Z could also overwrite
+  lines that another program had just saved.
+- **Fix: Remove and Rename could hit the wrong mod** if settings.txt changed while their window was open.
+- **Fix: your mod list could get lost** if settings.txt was missing for a moment or a save stopped halfway. Now the
+  list stays as it was, and a message tells you what happened.
+- **Fix: lines in BROKEN didn't come back** if settings.txt was in use while the mod manager was starting.
+- **Fix: a category you dragged could land at the top** if you had just clicked **Sort A–Z** and answered No.
+
+## Also in 1.0.10
 
 - **Fix: switching mods was slow with a very long settings.txt.** With tens of thousands of lines in it, which
   big texture packs can add, every switch took several seconds because the mod manager looked up every file one
