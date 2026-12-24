@@ -143,7 +143,7 @@ sealed class SwapManager
 			try
 			{
 				var fi = new FileInfo(Path.Combine(AppPaths.FilesPath, l.File.Replace('/', '\\')));
-				if (l.File.Length > 0 && fi.Exists) sb.Append(fi.Length).Append(':').Append(fi.LastWriteTimeUtc.Ticks).Append('\n');
+				if (l.File.Length > 0 && fi.Exists) sb.Append(fi.Length).Append(':').Append(fi.LastWriteTimeUtc.Ticks).Append(Fitted(fi)).Append('\n');
 			}
 			catch { }
 		}
@@ -404,12 +404,16 @@ sealed class SwapManager
 		public string Nodes = "", Wems = "";
 	}
 
+	// Marks textures the patch writes smaller than the file. A cache built before it did that has them whole,
+	// so it no longer matches and just the archives that hold one are rebuilt.
+	static string Fitted(FileInfo fi) => TextureLimit.IsTooBig(fi) ? "|fit" : "";
+
 	static string FileFp(string path)
 	{
 		try
 		{
 			var fi = new FileInfo(path);
-			return fi.Exists ? path + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks : path + "|missing";
+			return fi.Exists ? path + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks + Fitted(fi) : path + "|missing";
 		}
 		catch { return path + "|?"; }
 	}

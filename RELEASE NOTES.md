@@ -1,18 +1,38 @@
-# SWTOR Mod Manager 1.0.11
+# SWTOR Mod Manager 1.0.12
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.11
+## What's new in 1.0.12
+
+- **Fix: big textures in mods had stripes in DirectX 12** (the arrow next to PLAY in the launcher). A texture file
+  holds the same picture in several sizes. If the file is over 12 MB, as many 4096 x 4096 textures are, the game
+  skips the largest size. The normal version of the game then shows the texture at half size, and DirectX 12 draws
+  stripes. Now the mod manager leaves that size out when it applies your mods, so both versions show the texture
+  properly. In the normal version it looks practically the same as before, and your own mod files stay as they are.
+- **The first time after this update, it can take longer until your mods are in.** If your mods have textures that
+  big, Fast swap rebuilds the game files they're in. It does this only once, then it's back to under a second. Before
+  you click PLAY, wait until the mod manager says **Files patched** or **Mods swapped in**. Otherwise the game may
+  start without your mods.
+- **Fix: two mods with the same name could still mix up which lines were on** if they had lines in common. It took
+  a rare order of clicks, for example switching one line back on by hand in a mod that's off, then turning the other
+  mod off and on.
+- **Fix: the game folder could fill up**, mostly on Steam, if **Create a backup before patching** (in **Options**) was
+  off, and **Fast swap** was off too or couldn't build its cache. Some mod files could double every time your mods
+  were applied. Now a file gets one more copy each time at most. To get the space back and stop that too, delete the
+  `backup` folder in your mod manager folder if there is one, let Steam verify the game files, then turn the backup
+  on. If there are `_broken_...` folders in the game folder, you can delete them once the game works.
+
+## Also in 1.0.11
 
 - **Fix: the DirectX 12 version of the game wasn't noticed.** If you started the game with DirectX 12 (the arrow next
   to PLAY in the launcher), the mod manager thought no game was running. It didn't put the original game files back
   when you closed the game, so the launcher could find the modded ones. **Open launcher** wasn't locked while you
   played, and if you left the mod manager open, it didn't offer to apply your mods the next time. Now it notices both
   versions of the game.
-- **If you've already played with DirectX 12:** close the launcher and the mod manager, put the new version in your
-  old mod manager folder, and start it before you open the launcher again. It then puts the original game files back.
-  If the game doesn't start any more, choose **Tools ▾ → Check game archives**.
+- **If your old version was 1.0.10 or older and you played with DirectX 12:** close the launcher and the mod manager,
+  put the new version in your old mod manager folder, and start it before you open the launcher again. It then puts
+  the original game files back. If the game doesn't start any more, choose **Tools ▾ → Check game archives**.
 - **On Steam, if the game's been updated since you played with DirectX 12:** some of the files it puts back are too
   old. After that first start, delete the `backup` folder in your mod manager folder and let Steam verify the game
   files.

@@ -68,6 +68,7 @@ public partial class FileReplacer
 		public int newEntriesAppended;
 		public long numOfFilesFieldPos;
 		public uint originalNumOfFiles;
+		public readonly HashSet<ulong> added = new(); // MOD MANAGER: names that got a new entry in this patch
 	}
 
 	private const int NewTableCapacity = 64;
@@ -134,6 +135,8 @@ public partial class FileReplacer
 		logger.Log("Mods applied : " + result.modsApplied
 			+ (result.nodesApplied > 0 ? " (plus " + result.nodesApplied + " node(s))" : "")
 			+ (result.soundsApplied > 0 ? " (including " + result.soundsApplied + " sound(s))" : ""));
+		if (result.texturesFitted > 0)
+			logger.Log("Textures over 12 MB : " + result.texturesFitted + ", written smaller so they fit (the game never shows one that big at full size, and DirectX 12 would draw stripes)");
 
 		if (result.totalErrors == 0)
 		{
@@ -870,6 +873,7 @@ public partial class FileReplacer
 		public string sourceName;
 		public string error;
 		public ulong hash;
+		public string fittedTo; // "2048x2048" when the texture was too big for the game and lost its largest level
 	}
 
 	/// <summary>
@@ -895,7 +899,11 @@ public partial class FileReplacer
 
 		try
 		{
-			byte[] raw = File.ReadAllBytes(replacementFile);
+			// MOD MANAGER: textures the game would not show whole
+			byte[] original = File.ReadAllBytes(replacementFile);
+			byte[] raw = TextureLimit.Fit(original);   // the same array unless it is a texture over 12 MB
+			if (raw != original)
+				prepared.fittedTo = TextureLimit.Dimensions(raw);
 
 			prepared.data = raw;
 			prepared.uncomprSize = (uint)raw.Length;
@@ -1001,12 +1009,15 @@ public partial class FileReplacer
 					continue;
 				}
 
-				logger.Log("      " + file.displayName + "  <-  " + file.sourceName);
+				logger.Log("      " + file.displayName + "  <-  " + file.sourceName
+					+ (file.fittedTo != null ? "  (over 12 MB, written at " + file.fittedTo + ")" : ""));
 
 				try
 				{
 					WriteEntry(bw, matches[start + i], file, appendState);
 					tally.modsApplied++;
+					if (file.fittedTo != null)
+						tally.texturesFitted++;
 					tally.appliedHashes.Add(file.hash);
 
 					switch (FileCategory.Of(file.displayName, isNode: false))
@@ -1048,7 +1059,10 @@ public partial class FileReplacer
 		uint storedSize = file.storedSize;
 		uint uncomprSize = file.uncomprSize;
 
+		// MOD MANAGER: replacements written into a bigger original's slot have come up invisible in game (hair
+		// models), so a texture that just got smaller always gets a new entry instead.
 		if (!file.isDependent
+			&& file.fittedTo == null
 			&& storedSize <= fileEntry.storedSize)
 		{
 			if (fileEntry.compressionType == 1 && storedSize + 8 <= fileEntry.storedSize)
@@ -1078,6 +1092,15 @@ public partial class FileReplacer
 			}
 		}
 
+		// MOD MANAGER: one new entry per name and patch is enough, because the game reads the last one. Without this
+		// check every copy from an earlier patch that can't be written over got a new one too, so an archive that is
+		// patched on top of the last patch (no backups, no FAST SWAP) could hold twice as many each time.
+		if (appendState.added.Contains(fileEntry.hash))
+		{
+			logger.Debug("leave the copy from an earlier patch");
+			return;
+		}
+
 		// Relocate by appending a brand new table entry at the end of the current file table
 		// (growing it via GrowFileTable once it runs out of spare capacity) instead of touching
 		// the original entry in place. The in-place-update approach that used to live here
@@ -1104,6 +1127,7 @@ public partial class FileReplacer
 		appendState.appendPos = bw.BaseStream.Position;
 		appendState.remainingSlots--;
 		appendState.newEntriesAppended++;
+		appendState.added.Add(fileEntry.hash);
 	}
 
 	public void RestoreBackup(string[] backups, string installFolder)

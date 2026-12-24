@@ -133,8 +133,7 @@ static class Broken
 			groups.Add(g);
 		}
 
-		foreach (int i in moved.OrderByDescending(x => x)) doc.Raw.RemoveAt(i);
-		doc.Reparse();
+		doc.ChangeLines(moved, []);
 		if (doc.FindCategory(CategoryName) == null) doc.AddCategory(CategoryName);
 
 		doc.InsertMods(doc.FindCategory(CategoryName), groups.Select(g =>
@@ -202,8 +201,7 @@ static class Broken
 					var l = bm.Directives.FirstOrDefault(d => d.Raw == e.Raw && !drop.Contains(d.Index));
 					if (l != null) drop.Add(l.Index);
 				}
-				foreach (int i in drop.OrderByDescending(x => x)) doc.Raw.RemoveAt(i);
-				doc.Reparse();
+				doc.ChangeLines(drop, []);
 			}
 			var left = FindGroupMod(doc, g.Id);
 			if (left != null && left.Directives.Count == 0) doc.RemoveMod(left);
@@ -242,26 +240,23 @@ static class Broken
 			return $"{g.CatName} / {g.ModTitle} (recreated)";
 		}
 
-		// positions are worked out on the file as it is now, then inserted bottom-up in one go
+		// positions are worked out on the file as it is now, then all lines are inserted in one go
 		var mod = Mod();
 		var cat = mod?.Category ?? Cat();
 		int lo = Math.Max(0, mod?.Start ?? cat.HeaderIndex), hi = mod?.End ?? cat.End;
-		var inserts = new List<(int Pos, int Seq, string Raw)>();
+		var inserts = new List<(int Pos, string Raw)>();
 		var leftover = new List<string>();
-		for (int k = 0; k < lines.Count; k++)
+		foreach (var e in lines)
 		{
-			var e = lines[k];
 			int pos = -1;
 			if (e.Anchor != null)
 				for (int i = lo; i < hi; i++)
 					if (doc.Raw[i] == e.Anchor) { pos = i + 1; break; }
 			if (pos < 0 && mod != null) pos = mod.End;
 			if (pos < 0) leftover.Add(e.Raw);    // untitled block whose neighbour vanished
-			else inserts.Add((pos, k, e.Raw));
+			else inserts.Add((pos, e.Raw));
 		}
-		foreach (var ins in inserts.OrderByDescending(x => x.Pos).ThenByDescending(x => x.Seq))
-			doc.Raw.Insert(ins.Pos, ins.Raw);
-		doc.Reparse();
+		doc.ChangeLines([], inserts);
 		if (leftover.Count > 0)
 		{
 			doc.InsertMod(Cat(), g.GroupTitle, "returned from BROKEN", leftover);

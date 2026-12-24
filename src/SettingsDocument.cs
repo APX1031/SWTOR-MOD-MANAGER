@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -167,6 +168,7 @@ sealed class SettingsDocument
 		Raw = lines;
 		ScanFilesFolder();
 		Reparse();
+		if (outside) { PlaceEntries(); MarkEntries(); }
 		return outside;
 	}
 
@@ -668,16 +670,7 @@ sealed class SettingsDocument
 		return last < 0 ? from : last + 1;
 	}
 
-	public void InsertMod(ModCategory cat, string title, string note, IList<string> lines)
-	{
-		int at = InsertPoint(cat);
-		var block = new List<string> { "", "", TitleLine(CleanTitle(title), CleanNote(note)) };
-		block.AddRange(lines);
-		// keep a gap before whatever follows (usually the next header)
-		if (at < Raw.Count && Raw[at].Trim().Length > 0) block.AddRange(new[] { "", "" });
-		Raw.InsertRange(at, block);
-		Reparse();
-	}
+	public void InsertMod(ModCategory cat, string title, string note, IList<string> lines) => InsertMods(cat, new[] { (title, note, lines.ToList()) });
 
 	// several mods in one write (one reparse), in order, at the end of the category
 	public void InsertMods(ModCategory cat, IList<(string Title, string Note, List<string> Lines)> mods)
@@ -689,9 +682,27 @@ sealed class SettingsDocument
 			block.AddRange(new[] { "", "", TitleLine(CleanTitle(title), CleanNote(note)) });
 			block.AddRange(lines);
 		}
+		// keep a gap before whatever follows (usually the next header)
 		if (at < Raw.Count && Raw[at].Trim().Length > 0) block.AddRange(new[] { "", "" });
-		Raw.InsertRange(at, block);
-		Reparse();
+		ChangeLines([], block.Select(l => (at, l)));
+	}
+
+	// Takes lines out and puts others in, all in one go. At: the place in the list as it is now; several for one place keep their order.
+	// Mods with the same title can get another number by that: when one before them is new, or has no lines left, or has some again.
+	public void ChangeLines(ICollection<int> takeOut, IEnumerable<(int At, string Raw)> putIn)
+	{
+		var added = putIn.ToLookup(p => p.At, p => p.Raw);
+		var text = new List<string>(Raw.Count);
+		var first = new Dictionary<ModEntry, int>();   // the first line that is left of each mod, and where it is afterwards
+		for (int i = 0; i <= Raw.Count; i++)
+		{
+			text.AddRange(added[i]);
+			if (i == Raw.Count || takeOut.Contains(i)) continue;
+			if (Lines[i].IsDirective) first.TryAdd(Lines[i].Mod, text.Count);
+			text.Add(Raw[i]);
+		}
+		Raw = text;
+		ReparseMoved(first.Keys.ToList(), () => first.Values.Select(i => Lines[i].Mod).ToList());
 	}
 
 	public void RemoveMod(ModEntry mod)
@@ -997,6 +1008,7 @@ sealed class SettingsDocument
 	// only after settings.txt itself is saved
 	void SaveMemory()
 	{
+		MarkEntries();
 		string json = JsonSerializer.Serialize(Memory);
 		if (json == memoryOnDisk) return;
 		try { System.IO.File.WriteAllText(MemoryFile, json); memoryOnDisk = json; } catch { }
@@ -1007,7 +1019,6 @@ sealed class SettingsDocument
 	// several mods with one parse at the end: with a long settings.txt, one per mod adds up to half a minute
 	public int SetModsActive(IEnumerable<ModEntry> mods, bool active)
 	{
-		PlaceEntries();
 		var its = mods.Where(m => m.Directives.Any(d => d.Active != active)).Select(m => (Mod: m, Remembered: Memory.GetValueOrDefault(m.MemoryKey))).ToList();
 		Forget(its.Select(i => i.Mod).ToList());
 		int changed = its.Sum(i => SwitchLines(i.Mod, active, i.Remembered));
@@ -1017,52 +1028,97 @@ sealed class SettingsDocument
 
 	static string Plain(string raw) => raw.TrimStart(';').TrimStart();
 
-	// Is any of these lines one of this mod? What is remembered under its title can also be about another one that had the title before.
-	static bool About(ModEntry mod, List<string> lines) => mod.Directives.Select(d => Plain(d.Raw)).ToHashSet().Overlaps(lines.Select(Plain));
+	static HashSet<string> PlainLines(ModEntry mod) => mod.Directives.Select(d => Plain(d.Raw)).ToHashSet();
+
+	// Are these its own? What is remembered under its title can also be about another one that had the title before.
+	// Its own has a mark, or one of its lines (see MarkEntries).
+	static bool About(ModEntry mod, List<string> lines) => lines.Exists(IsMark) || PlainLines(mod).Overlaps(lines.Select(Plain));
 
 	// These mods are switched, moved or removed: everything remembered about them so far is out of date, also what an older version
 	// or a change in an editor left under another title or number. Only what another mod holds stays.
 	void Forget(ICollection<ModEntry> mods)
 	{
 		if (mods.Count == 0 || Memory.Count == 0) return;
-		var lines = mods.SelectMany(m => m.Directives).Select(d => Plain(d.Raw)).ToHashSet();
-		var others = AllMods.Except(mods).ToLookup(m => m.MemoryKey);
-		foreach (var e in Memory.Where(e => lines.Overlaps(e.Value.Select(Plain)) && !others[e.Key].Any(m => About(m, e.Value))).ToList()) Memory.Remove(e.Key);
+		var these = mods.ToHashSet();
+		var lines = mods.SelectMany(PlainLines).ToHashSet();
+		var holders = AllMods.ToLookup(m => m.MemoryKey);
+		bool Held(KeyValuePair<string, List<string>> e, bool byThese) => holders[e.Key].Any(m => these.Contains(m) == byThese && About(m, e.Value));
+		foreach (var e in Memory.Where(e => Held(e, true) || lines.Overlaps(e.Value.Select(Plain)) && !Held(e, false)).ToList()) Memory.Remove(e.Key);
 	}
 
-	// Mods with the same title are told apart by a number. That changes when one of them is removed, renamed or moved, and up to
-	// 1.0.10 they all shared one entry. So before anything is switched or moved, each entry goes to the mod that is off and has its lines.
+	// Mods with the same title are told apart by a number. The program's own changes move the entries along (see ReparseMoved). An
+	// editor doesn't, and up to 1.0.10 all of them shared one entry. So when the list comes from outside, each entry goes to the
+	// mod that is marked in it (see MarkEntries), or without a mark to one that is off and has its lines.
 	void PlaceEntries()
 	{
-		static bool Has(ModEntry m, List<string> lines) => !lines.Select(Plain).Except(m.Directives.Select(d => Plain(d.Raw))).Any();
-		static bool Fits(ModEntry m, List<string> lines) => m.State == ModState.Off && Has(m, lines);
+		var linesOf = new Dictionary<ModEntry, HashSet<string>>();   // made once: with thousands of mods of one title it takes seconds otherwise
+		bool Has(ModEntry m, List<string> lines)
+		{
+			if (!linesOf.TryGetValue(m, out var its)) linesOf[m] = its = PlainLines(m);
+			return lines.All(l => IsMark(l) || its.Contains(Plain(l)));
+		}
 		var byTitle = AllMods.Where(m => !m.IsNote).ToLookup(m => m.TitleKey);
 		foreach (var entries in Memory.GroupBy(e => byTitle.Contains(e.Key) ? e.Key : e.Key[..Math.Max(e.Key.LastIndexOf('\u0001'), 0)]).ToList())
 		{
 			var same = byTitle[entries.Key].ToList();
 			if (same.Count == 0 || same.Count == 1 && entries.All(e => e.Key == entries.Key)) continue;   // nothing to mix up
-			var astray = entries.Where(e => !same.Any(m => m.MemoryKey == e.Key && Fits(m, e.Value))).ToList();
+			var reading = (entries.Any(e => e.Value.Exists(IsMark)) ? same : new()).ToLookup(MarkOf);
+			var marked = entries.ToDictionary(e => e.Key, e => e.Value.Where(IsMark).SelectMany(l => reading[l]).ToList());
+			var taken = marked.Values.SelectMany(m => m).ToHashSet();
+			bool Fits(ModEntry m, KeyValuePair<string, List<string>> e)
+			{
+				if (marked[e.Key].Count > 0) return marked[e.Key].Contains(m);
+				// if none reads like the mark any more, an editor changed it: then the number has to do
+				return !taken.Contains(m) && (e.Value.Exists(IsMark) ? m.MemoryKey == e.Key : m.State == ModState.Off) && Has(m, e.Value);
+			}
+			var astray = entries.Where(e => !same.Any(m => m.MemoryKey == e.Key && Fits(m, e))).ToList();
 			foreach (var e in astray) Memory.Remove(e.Key);
-			astray.RemoveAll(e => same.Find(m => Fits(m, e.Value) && !Memory.ContainsKey(m.MemoryKey)) is { } to && Memory.TryAdd(to.MemoryKey, e.Value));
-			// the others stay where they are, except when only another mod has those lines: it is on, or has an entry, so this one is out of date
-			foreach (var e in astray)
-				if (same.Any(m => m.MemoryKey == e.Key && Has(m, e.Value)) || !same.Any(m => Has(m, e.Value))) Memory.TryAdd(e.Key, e.Value);
+			astray.RemoveAll(e => same.Find(m => Fits(m, e) && !Memory.ContainsKey(m.MemoryKey)) is { } to && Memory.TryAdd(to.MemoryKey, e.Value));
+			// the others stay where they are, except when only another mod has those lines. It gets them if it is partly on, without an entry. Else they are out of date
+			bool Stays(KeyValuePair<string, List<string>> e) => same.Any(m => m.MemoryKey == e.Key && Has(m, e.Value)) || !same.Any(m => Has(m, e.Value));
+			foreach (var e in astray.Where(Stays)) Memory.TryAdd(e.Key, e.Value);
+			foreach (var e in astray.Where(e => !Stays(e)))
+				if (same.Find(m => m.State == ModState.Partial && Has(m, e.Value)) is { } to) Memory.TryAdd(to.MemoryKey, e.Value);
 		}
 	}
 
-	// Reparse after mods got another title, category or place, or were removed: what a mod remembers while it is off goes with it.
+	// A mod that is off and has all lines of its entry shows that the entry is its own. One where a line was switched on by hand
+	// afterwards doesn't, and that line can also go to BROKEN. So its entry gets one more, a mark that says how the mod reads now.
+	// It is no line of any mod, so older versions don't mind it.
+	void MarkEntries()
+	{
+		foreach (var m in AllMods)
+		{
+			if (!Memory.TryGetValue(m.MemoryKey, out var entry)) continue;
+			var lines = entry.Where(l => !IsMark(l)).ToList();
+			bool shows = m.State == ModState.Off && PlainLines(m).IsSupersetOf(lines.Select(Plain));
+			if (!shows && About(m, entry)) lines.Add(MarkOf(m));
+			if (!lines.SequenceEqual(entry)) Memory[m.MemoryKey] = lines;
+		}
+	}
+
+	static bool IsMark(string line) => line.StartsWith('#');
+	static string MarkOf(ModEntry m) => "## the mod that reads " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', m.Directives.Select(d => d.Raw)))))[..16];
+
+	// Reparse after mods got another title, category or place, or were removed.
 	// mods: as they were before, in the order they have now.
 	void ReparseMoved(IEnumerable<ModEntry> mods)
 	{
-		PlaceEntries();
 		var before = mods.ToList();
+		ReparseMoved(before, () => AllMods.Select(m => m.Directives.Count).SequenceEqual(before.Select(m => m.Directives.Count)) ? AllMods.ToList() : null);
+	}
+
+	// Reparse, and what a mod remembers while it is off goes with it, whatever its title, category or number is afterwards.
+	// before: the mods that are still there. find: the same ones in the new list, or null if there is no telling which is which.
+	void ReparseMoved(List<ModEntry> before, Func<List<ModEntry>> find)
+	{
 		var own = before.Select(m => Memory.TryGetValue(m.MemoryKey, out var lines) && About(m, lines) ? lines : null).ToList();
 		Forget(AllMods.Except(before).ToList());   // the removed ones
 		Reparse();
-		var now = AllMods.ToList();
-		if (!now.Select(m => m.Directives.Count).SequenceEqual(before.Select(m => m.Directives.Count))) return;   // no telling which is which
+		var now = find();
+		if (now == null) { PlaceEntries(); return; }
 		var moved = Enumerable.Range(0, now.Count).Where(i => now[i].MemoryKey != before[i].MemoryKey).ToList();
-		Forget(moved.Select(i => now[i]).ToList());
+		Forget(moved.Select(i => now[i]).Concat(AllMods.Except(now)).ToList());   // the new ones have nothing to remember yet
 		foreach (int i in moved)
 			if (own[i] != null) Memory[now[i].MemoryKey] = own[i];
 	}

@@ -7,7 +7,7 @@ A simple way to install, organise and apply File Changer–style mods for Star W
 
 ## Download
 
-**[SWTOR Mod Manager 1.0.11.zip](download/SWTOR%20Mod%20Manager%201.0.11.zip)**: click it, then click the
+**[SWTOR Mod Manager 1.0.12.zip](download/SWTOR%20Mod%20Manager%201.0.12.zip)**: click it, then click the
 download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
 then run `SWTORModManager.exe`.
 
@@ -25,8 +25,11 @@ What's new: see [RELEASE NOTES.md](RELEASE%20NOTES.md).
 3. Copy everything from its `SWTOR Mod Manager` folder into your old mod manager folder, the one with
    `SWTORModManager.exe` in it. When Windows asks, choose **Replace the files in the destination**.
 4. Run `SWTORModManager.exe` in your old folder before you open the launcher again. The title bar shows the
-   new version number, and your mods are still in the list. If you played with DirectX 12 on Steam, there may be one
-   more step: see [RELEASE NOTES.md](RELEASE%20NOTES.md).
+   new version number, and your mods are still in the list. If your old version was 1.0.10 or older and you played
+   with DirectX 12 on Steam, there may be one more step: see "Also in 1.0.11" in
+   [RELEASE NOTES.md](RELEASE%20NOTES.md).
+5. Open the launcher as usual. The first time, it can take longer until your mods are in. Wait until the mod manager
+   says **Files patched** or **Mods swapped in** before you click PLAY.
 
 Don't delete your old folder. It has your mods and settings in it, and the new files only replace the app and
 its guides.
@@ -56,23 +59,23 @@ so you can see exactly what it does, or build it yourself.
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
 
-To check that you have the genuine 1.0.11 zip, run this in PowerShell (change the path if the zip isn't in
+To check that you have the genuine 1.0.12 zip, run this in PowerShell (change the path if the zip isn't in
 your Downloads folder):
 
 ```powershell
-Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.11.zip"
+Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.12.zip"
 ```
 
-It should print `82266EAB3EDA3E856437DF7AED0CFCBAD8A837F6A0F4E39FEA458B9405419C13`. This one check covers
+It should print `AD8E0598D28CABA4782DAD38593C68FDB24C1AE79AE0430BBC69C72DCA82F315`. This one check covers
 every file in the zip.
 
-To check that you have the genuine 1.0.11 exe, run this in PowerShell in the app's folder:
+To check that you have the genuine 1.0.12 exe, run this in PowerShell in the app's folder:
 
 ```powershell
 Get-FileHash SWTORModManager.exe
 ```
 
-It should print `FEB2C1E362DBB83DBBB4ABCECEFC559C448049303BA276DE2B5F8B225BFAADDB`.
+It should print `79247D0E25B3EC9D365CC7A64CA5C672CBF51A9D43782C665239F7DE15BD403F`.
 
 ## Building from source
 

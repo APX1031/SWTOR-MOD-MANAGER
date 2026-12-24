@@ -20,6 +20,9 @@ public class ReplaceResult
 	/// <summary>Textures (.dds) written into the archives.</summary>
 	public int texturesApplied { get; set; }
 
+	/// <summary>Textures over the game's 12 MB limit, written smaller so they fit (see TextureLimit).</summary>
+	public int texturesFitted { get; set; }
+
 	/// <summary>FX (.fxspec) written into the archives.</summary>
 	public int fxApplied { get; set; }
 
