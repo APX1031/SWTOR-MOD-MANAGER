@@ -19,6 +19,7 @@ Breaking a rule won't damage anything. Fast swap just has to start over, and tha
 
 - [ ] The mod manager's folder is on the **same drive** as SWTOR (both on `C:`, or both on `D:`, and so on).
 - [ ] That drive has **plenty of free space**: up to about **100 GB** if you use lots of mods, less for a few.
+      With less than 110 GB free, setting up takes one more session. See **If it didn't work** below.
 - [ ] **Fast swap** is switched **on** (patch deck, top right). It's on by default.
 - [ ] **Auto-patch on PLAY ready** is switched **on**.
 - [ ] Your mods are installed and switched on in the library.
@@ -33,7 +34,7 @@ Breaking a rule won't damage anything. Fast swap just has to start over, and tha
 3. **Wait.** The launcher may check and repair your game files first. That's normal this time, so let it finish.
 4. When the **PLAY** button turns ready, the manager starts patching by itself. The console shows:
 
-   > FAST SWAP: full rebuild this time (no cache yet) - the result is cached for next time.
+   > FAST SWAP: full rebuild this time (no cached modded set yet) - the result is cached for next time.
 
 5. **Don't touch anything for a few minutes.** This first run copies a lot of data, so it's much slower than
    normal. Wait until you see:
@@ -82,11 +83,13 @@ The same happens after a game update. Then it's back to under a second.
 | The console says... | What happened | What to do |
 |---|---|---|
 | `not caching this run - the cache folder is on a different drive than the game` | The manager isn't on the game's drive | Move the whole mod manager folder to the game's drive. Start again from session 1. |
-| `not caching this run - not enough free space` | The drive is too full | Free up space, then start again from session 1. |
+| `not caching this run - not enough free space` | The first time, the manager wants 110 GB free because it doesn't know yet how much your mods need | Play this session as usual, then do session 1 once more. By then it knows how much they need. If it says this again, free up as much space as it asks for. With less than 10 GB free it can't find out, so make at least that much room first. |
 | `this install has no launcher file lists (normal for Steam)` | Not a problem: Steam installs work this way | Nothing to do. Fast swap still works. |
 | `not caching this run - … is not the clean version` | The game files were still modded (often left by another mod tool) | Close everything. Open the launcher and let it repair the files. Next session, follow session 1 again. |
 | `the launcher is already open with the modded archives in place` | The launcher was opened before the manager | Close the launcher. Next time, **open the manager first**. |
 | `full rebuild this time` every session | The cache keeps getting thrown away | Make sure you quit the game **with the manager open**, and don't clear the cache. |
+| `not caching this run - … is still the modded copy from the last session` | The last session ran without the cache, and the original game files haven't come back since | On Steam, let Steam verify the game files once. Without Steam, click **Open launcher** and choose **Set aside**. Then turn on **Create a backup before patching** in **Options** and do session 1 again. |
+| `… archive(s) were changed while the patch was still running` | Another launcher was opened during patching, and it repaired some files | Nothing to do. The original files go back, and patching starts again by itself once PLAY is ready. |
 | Nothing about FAST SWAP at all | Fast swap is off | Switch **Fast swap** on (patch deck, top right). |
 
 **Still stuck?** Choose **Tools ▾ → Fast swap: clear cache** and do session 1 again. If you ask for help,

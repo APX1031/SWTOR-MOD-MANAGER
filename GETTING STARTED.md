@@ -29,7 +29,8 @@ are encrypted and stay on your PC. The **Appearance** tab switches between dark,
 3. Click **Open launcher** and log in.
 4. When the PLAY button turns ready, your mods are applied automatically. Then click PLAY.
 
-When you close the game, the manager puts the original game files back.
+When you close the game, the manager puts the original game files back. It does the same if you close the launcher
+without playing (on Steam only once Fast swap has its cache).
 
 > Don't run the old SWTOR File Changer at the same time. Patching twice in one session breaks the game files.
 
@@ -205,11 +206,15 @@ needs enough free space on the game's drive. If something isn't right, the manag
 
 | Problem | Fix |
 |---|---|
-| Mods don't show in game | Wait for the manager to say patching is done before clicking PLAY. Check that the mod is on. |
+| Mods don't show in game | Wait for the manager to say patching is done before clicking PLAY. Check that the mod is on. Did the launcher stay open since your last game? Then click **Apply mods** before you click PLAY again. |
 | A line says **File missing** | Import the mod again. |
-| The game won't start (e.g. a C5 error) | Close the game. Choose **Tools ▾ → Fast swap: full launcher check next time**, then open the launcher so it repairs everything. Or click **Restore backup**. |
+| The game won't start (e.g. a C5 error) | Close the game and the launcher. Choose **Tools ▾ → Check game archives**, then **Tools ▾ → Fast swap: clear cache**, and open the launcher so it repairs your game files. On Steam, let Steam verify the game files instead. Or click **Restore backup**. |
 | "Already patched – are you sure?" | Click **No**. Patching twice breaks the game files. |
 | Auto-patch doesn't react | Make sure you clicked **Yes** to the administrator prompt, and keep the launcher window visible. |
+| "Close the launcher, then open it again" | Some game files still have mods in them, and the launcher has to repair them first. Close it, click **Open launcher** and let it finish. If the manager asks what to do with them, choose **Set aside**. On Steam the launcher doesn't repair them, so let Steam verify the game files instead. |
+| "not cached - see console" | Your mods are in, but some game files still had older mods in them, so Fast swap couldn't save clean copies. If you removed a mod, it may still show, and the game folder can grow each time you play. On Steam, right-click the game in your library and choose **Properties → Installed Files → Verify integrity of game files**. Without Steam, click **Open launcher** and choose **Set aside**. Then apply your mods again. |
+| "Waiting for a game file" | Another program is using a game file. Don't click PLAY yet. The manager keeps trying, and the message goes away once it's done. |
+| The console says **mod file(s) left out** | Another program was using those files. Close it, and they're added the next time you play. |
 | Can't log in | **Tools ▾ → Login troubleshooter**. |
 
 If you need help, include your latest log file (**Logs**, bottom of the window).

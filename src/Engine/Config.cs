@@ -46,6 +46,9 @@ namespace FileChanger;
 	/// </summary>
 	public Func<string, string, bool> backupIsStale { get; set; }
 
+	/// <summary>MOD MANAGER: true when this archive still holds the mods of an earlier patch. No backup is made of it then.</summary>
+	public Func<string, bool> holdsMods { get; set; }
+
 	/// <summary>
 	/// MOD MANAGER: asked before each archive is written; a non-null reason stops the run there
 	/// (e.g. the game was started mid-patch and would load half-patched archives). Archives already
@@ -56,7 +59,16 @@ namespace FileChanger;
 	/// <summary>MOD MANAGER: every archive the run wrote to.</summary>
 	public HashSet<string> modifiedArchives { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+	/// <summary>
+	/// MOD MANAGER: archive -> its size and date right after the run has written it, and the size it had before.
+	/// Once they are different, something else has changed it.
+	/// </summary>
+	public Dictionary<string, long[]> writtenAs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
 	/// <summary>MOD MANAGER: archive -> the file hashes the run wrote into it.</summary>
 	public Dictionary<string, List<ulong>> archiveHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>MOD MANAGER: those of them that didn't get in, because another program had the mod file open, for example.</summary>
+	public HashSet<ulong> leftOut { get; set; } = new();
 
 }

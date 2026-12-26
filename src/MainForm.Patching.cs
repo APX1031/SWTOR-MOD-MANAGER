@@ -51,6 +51,8 @@ sealed partial class MainForm
 	int swapOutAttempts;
 	bool SwapOutPending => swapOutRetryTimer.Enabled;
 	string swapLockHolder = "";           // "swtor.exe (PID 1234)" - what has the file open, if it could be found
+	bool notThrough;                      // no file was in use at the last try, but the launcher isn't through with one (see SwapManager.LauncherAtWork)
+	bool WaitsForLauncher => SwapOutPending && notThrough;
 	bool launcherOverride;                // opened the launcher anyway while the swap-out was pending
 	readonly Queue<int> lockedClicks = new();
 	int lockedHintTick;
@@ -59,6 +61,39 @@ sealed partial class MainForm
 	bool hasPatched, patchedThisCycle, gameStartHandled, processCheckInFlight, isBusy, fixDialogOpen;
 	bool launcherRunning, gameRunning, fileChangerOpen;
 	bool swtorUp;   // launcher.exe or the game (either client) from the game folder is running, however it was started
+	bool gameClosed;   // and what follows from that hasn't been done yet
+	bool launcherOpen;    // at the last look, watched or not
+	long? launcherLeft;   // when it was closed, with no game since (TickCount64). After so many seconds none comes any more: it is there at once as a rule.
+	const int UNPLAYED_SECONDS = 10;
+	string clientSeen;    // what keeps the mods in although the launcher is closed (see ClientRunning)
+	bool repairFirst;   // modded archives were left in the game folder: only the next launcher start repairs them
+	bool repairing;   // and that launcher is open already
+	bool autoPatchDone;   // the game was started while this launcher was open: another automatic patch would click PLAY and start it again
+	bool patchUndone;   // the last run: a launcher has repaired what it had patched
+	bool backupsDue;   // without the cache: a launcher has repaired some archives of the last patch. When it is closed, the backups of the others go back
+	int undonePatches;   // since the launcher was opened, see CountUndone
+	bool gameInTheWay;   // a patch was refused because the game is running: no automatic one before it has closed
+	// nothing can be patched before the clean archives are back: the automatic patch comes right after that (opened anyway: a run tries that first)
+	// (Not when only the launcher isn't through: it is once PLAY is lit)
+	bool AutoPatchWaits => gameClosed || SwapOutPending && !launcherOverride && !WaitsForLauncher || repairFirst || autoPatchDone || gameInTheWay;
+	// The archives the last patch has changed, and how it left them. With the same size and date they are still like that.
+	Dictionary<string, long[]> lastWritten = new();
+	bool changerSince;   // the File Changer was open after that: it writes into the archives too
+	bool othersSince;   // it was, or the game was running, since this launcher was opened, or since that patch
+	bool justOpened;   // during the look that sees this launcher for the first time: it hasn't written anything yet
+	bool LauncherWrites => launcherOpen && !justOpened && !othersSince;   // then something that is new in an archive is this launcher's
+	bool sessionOver;   // and that session is over: a launcher repairs them then, as it should
+	static bool StillIn(Dictionary<string, long[]> archives) => archives.Any(a => SwapManager.StillAs(a.Value, SwapManager.Stamp(a.Key)));
+	// The same for a patch without the cache that stopped half-way: another one on top would break them (C5).
+	Dictionary<string, long[]> halfPatched = new();
+	bool HalfPatched() => StillIn(halfPatched);
+	string listsThen = "";   // the launcher's lists at that patch (see SwapManager.Lists)
+	// those that the launcher hasn't repaired yet (one that isn't on its lists, swtor_test_*, it never does: that can't be waited for)
+	Dictionary<string, long[]> StillToRepair()
+	{
+		var (sizes, _, all) = SwapManager.Lists(installFolder, logger, listsThen);
+		return lastWritten.Where(a => !all || sizes.Count == 0 || sizes.ContainsKey(Path.GetRelativePath(installFolder, a.Key))).ToDictionary(a => a.Key, a => a.Value);
+	}
 	Stopwatch runStopwatch;
 	string runCaption = "", lastElapsedText = "";
 	ReplaceResult lastPatchResult;
@@ -188,8 +223,9 @@ sealed partial class MainForm
 		Add("FAST SWAP: FULL LAUNCHER CHECK NEXT TIME", () =>
 		{
 			swap.GameDir = installFolder;
+			if (!HasLists) { logger.Warning("FAST SWAP: this is for the game's own launcher. On Steam it doesn't repair anything. Close the game and let Steam do it: " + SwapManager.VERIFY + "."); return; }
 			swap.SetForceCheck(true);
-			logger.Log("FAST SWAP: when the game closes the modded archives stay in place, so the next launcher start does its full check and repair. The PLAY after that rebuilds the cache.");
+			logger.Log("FAST SWAP: when the game or the launcher closes, the modded archives stay in place, so the next launcher start does its full check and repair. The PLAY after that rebuilds the cache.");
 			UpdateReadouts();
 		});
 		Add("FAST SWAP: CLEAR CACHE", ClearSwapCache);
@@ -438,15 +474,19 @@ sealed partial class MainForm
 		try
 		{
 			string folder = installFolder;
+			bool left = launcherLeft != null;
+			string seen = clientSeen;
 			var state = await Task.Run(() => (
 				launcher: IsProcessRunning(LAUNCHER_PROCESS, folder),
 				game: IsGameRunning(folder),
-				changer: IsFileChangerOpen()));
+				changer: IsFileChangerOpen(),
+				client: left ? ClientRunning(folder, seen) : null));
 			if (IsDisposed || !IsHandleCreated) return;
 
 			if (state.changer != fileChangerOpen)
 			{
 				fileChangerOpen = state.changer;
+				changerSince |= fileChangerOpen;
 				if (fileChangerOpen)
 					logger.Warning("The SWTOR File Changer is open. Patching is locked here until it is closed - two patchers on one launcher session would double patch (C5).");
 				else
@@ -456,10 +496,28 @@ sealed partial class MainForm
 			swtorUp = state.launcher || state.game;
 			UpdateLauncherButton();
 
-			bool wasGame = gameRunning;
-			if (options.watchLauncher) ApplyProcessState(state.launcher, state.game);
+			if (!state.launcher) { repairFirst = repairing = false; halfPatched = new(); }   // the next one that starts repairs them
+			else if (repairFirst && !isBusy && !HalfPatched() && !swap.ModdedLeft()) repairFirst = repairing = false;   // it has repaired them, or it was closed between two looks
+			if (!state.game) gameInTheWay = false;
+			if (gameRunning && !state.game) gameClosed = true;
+			if (justOpened = state.launcher && !launcherOpen) othersSince = false;
+			othersSince |= state.changer || state.game;
+			if (state.game) launcherLeft = null;
+			else if (launcherOpen && !state.launcher) { launcherLeft = Environment.TickCount64; clientSeen = null; }
+			long? closedFor = Environment.TickCount64 - launcherLeft;
+			if (state.launcher && closedFor < 2000) closedFor = launcherLeft = null;   // it was open all the time, the last look had missed it
+			launcherOpen = state.launcher;
+			// (left: this look was for other programs too. While a question is open the ten seconds wait: YES can mean the archives that are in now)
+			if (left && !isBusy && (state.launcher && closedFor != null || closedFor >= UNPLAYED_SECONDS * 1000 && IsWindowEnabled(Handle))) OnClosedUnplayed(state.launcher, state.client);
+			else if (hasPatched && state.launcher && !state.game && !gameClosed && !isBusy && !patchStarting && IsWindowEnabled(Handle)
+				&& Repaired() is string archive && ClientRunning(folder) == null) OnRepaired(archive);
+			// the next launcher only counts once the mods of the last session are out
+			if (options.watchLauncher) ApplyProcessState(state.launcher && launcherLeft == null, state.game);
 			else gameRunning = state.game;
-			if (wasGame && !state.game) OnGameClosed();
+			if (state.game) gameClosed = false;
+			// not in the middle of a run: two threads would be moving the same archives
+			if (gameClosed && !isBusy) { gameClosed = false; OnGameClosed(); }
+			justOpened = false;
 			UpdatePatchStatus();
 			UpdateChangeButtonState();
 			UpdateReadouts();
@@ -487,6 +545,9 @@ sealed partial class MainForm
 			logger.Log("Launcher detected - reloading settings.txt");
 			ReloadDocument(false, null);
 			RefreshIssues(false);
+			if (!hasPatched && !patchUndone) ShowPatchSummary(null);   // (undone: that was this launcher, it is only noticed now)
+			autoPatchDone = false;
+			undonePatches = 0;
 
 			launcherUptime = Stopwatch.StartNew();
 			audioMonitor.Reset();
@@ -506,9 +567,11 @@ sealed partial class MainForm
 			logger.Log("Launcher closed.");
 			StopAudioWatch();
 			progressBar.Value = 0;
-			ShowPatchSummary(null);
+			patchUndone = false;
+			if (hasPatched) ShowPatchSummary(null);   // why a run stopped stays on the deck: the game is starting without the mods now
 		}
 
+		if (launcher && game && !gameRunning) autoPatchDone = true;
 		launcherRunning = launcher;
 		gameRunning = game;
 
@@ -537,7 +600,7 @@ sealed partial class MainForm
 
 	async void audioWatchTimer_Tick(object sender, EventArgs e)
 	{
-		if (!autoPatchArmed || isBusy || patchedThisCycle || !launcherRunning) return;
+		if (!autoPatchArmed || isBusy || patchedThisCycle || AutoPatchWaits || !launcherRunning) return;
 		if (launcherUptime != null && launcherUptime.ElapsedMilliseconds < AUDIO_GRACE_MS) return;
 		if (launcherProcessId <= 0)
 		{
@@ -567,7 +630,7 @@ sealed partial class MainForm
 		logger.Log(reason + " - patching automatically.");
 		FocusThisApp();
 		await RunPatchAsync();
-		if (patchedThisCycle) FocusLauncherWindow();
+		if (patchedThisCycle || (patchUndone || WaitsForLauncher) && StartsAgain) FocusLauncherWindow();   // (PLAY is only seen while the launcher is in front)
 	}
 
 	void FocusThisApp()
@@ -582,6 +645,10 @@ sealed partial class MainForm
 		catch (Exception ex) { logger.Warning("Could not focus this window: " + ex.Message); }
 	}
 
+	// Is this program in the game folder? One of the two paths can go through a link (somebody has moved the game to another drive with a junction).
+	static bool IsIn(string program, string folder) => program.StartsWith(folder, StringComparison.OrdinalIgnoreCase)
+		|| FileLocks.RealPath(program) is string real && FileLocks.RealPath(folder) is string place && real.StartsWith(place.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
 	static int FindProcessId(string processName, string folder)
 	{
 		Process[] found = null;
@@ -594,7 +661,7 @@ sealed partial class MainForm
 				try
 				{
 					string path = p.MainModule?.FileName;
-					if (string.IsNullOrEmpty(path) || path.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) return p.Id;
+					if (string.IsNullOrEmpty(path) || IsIn(path, folder)) return p.Id;
 				}
 				catch { return p.Id; }
 			}
@@ -605,6 +672,21 @@ sealed partial class MainForm
 	}
 
 	static bool IsGameRunning(string folder) => GAME_PROCESSES.Any(name => IsProcessRunning(name, folder));
+
+	// The game updates itself, and one day it can have a client with a name that isn't in GAME_PROCESSES, as swtor_RC2 was. No archive may be moved
+	// under that one either. So this looks for every program in the game's own folder: the name of one that is running, or null.
+	// (last: what it was the last time, that is looked for first)
+	// Two programs in there are no client: the game's crash window, which stays open until somebody closes it, and this one, when it was unpacked there.
+	static bool NoClient(string name) => name.StartsWith("BsSndRpt", StringComparison.OrdinalIgnoreCase)
+		|| name.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase);
+	static string ClientRunning(string folder, string last = null)
+	{
+		if (last != null && IsProcessRunning(last, folder)) return last;
+		IEnumerable<string> names = GAME_PROCESSES;
+		try { names = Directory.GetFiles(Path.Combine(folder, "swtor"), "*.exe", SearchOption.AllDirectories).Select(Path.GetFileNameWithoutExtension).Where(name => !NoClient(name)).Union(names, StringComparer.OrdinalIgnoreCase).ToList(); }
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+		return names.FirstOrDefault(name => IsProcessRunning(name, folder));
+	}
 
 	static bool IsProcessRunning(string processName, string folder)
 	{
@@ -620,7 +702,7 @@ sealed partial class MainForm
 				{
 					string path = p.MainModule?.FileName;
 					if (string.IsNullOrEmpty(path)) return true;
-					if (path.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) return true;
+					if (IsIn(path, folder)) return true;
 				}
 				catch { return true; }   // access denied / bitness: accept rather than miss the launcher
 			}
@@ -645,6 +727,9 @@ sealed partial class MainForm
 
 	async Task AutoClickPlayButtonAsync()
 	{
+		// The game was closed during this run, so the mods are out again. Or its launcher was: they go out at the next look, whatever launcher is open now.
+		// Or it has just repaired an archive.
+		if (gameClosed || launcherLeft != null || !patchedThisCycle || Repaired() != null) return;
 		try
 		{
 			IntPtr launcher = FindLauncherWindow(out _);
@@ -734,7 +819,12 @@ sealed partial class MainForm
 	{
 		if (overlay != null && !overlay.IsDisposed) return;
 		overlay = new LauncherOverlay();
-		overlay.ApplyClicked += async (_, _) => { await AutoPatchTriggered("Apply Mods pressed on the launcher overlay"); HideOverlay(); };
+		overlay.ApplyClicked += async (_, _) =>
+		{
+			if (isBusy || patchStarting) return;   // clicked twice: it would vanish during the run, and PLAY lies under it
+			await AutoPatchTriggered("Apply Mods pressed on the launcher overlay");
+			HideOverlay();
+		};
 		overlay.DismissRequested += (_, _) => { overlayDismissed = true; HideOverlay(); logger.Log("Overlay hidden for this launcher session."); };
 	}
 
@@ -748,6 +838,7 @@ sealed partial class MainForm
 	async void readyWatchTimer_Tick(object sender, EventArgs e)
 	{
 		if (isBusy || patchStarting || patchedThisCycle || !launcherRunning || fileChangerOpen) return;
+		if (AutoPatchWaits && !(repairing && !gameRunning)) return;
 
 		IntPtr launcher = FindLauncherWindow(out uint launcherPid);
 		if (launcher == IntPtr.Zero || IsIconic(launcher) || !IsWindowVisible(launcher)) return;
@@ -778,6 +869,24 @@ sealed partial class MainForm
 			logger.Log("Waiting for launcher, PLAY brightness " + brightness.ToString("F0") + " (needs " + options.playReadyLuma.ToString("F0") + ")");
 		}
 		if (!ready) return;
+		await PlayIsLit();
+	}
+
+	async Task PlayIsLit()
+	{
+		bool swapOut = SwapOutPending && !launcherOverride;
+		if ((repairFirst || swapOut) && IsGameRunning(installFolder)) return;   // PLAY was pressed a moment ago, the last look hasn't seen it yet
+		if (repairFirst)   // the launcher is through. What it hasn't repaired by now it had looked at before the patch, so only the next one repairs that
+		{
+			if (!HalfPatched() && !swap.ModdedLeft()) return;   // it has repaired everything: the next look takes note of that
+			repairing = false;
+			logger.Warning("PLAY is lit, but the launcher hasn't repaired all patched archives. Don't press it: close the launcher and start it again with OPEN LAUNCHER so that it repairs the others too.");
+			FocusThisApp();
+			UpdatePatchStatus();
+			UpdateChangeButtonState();
+			return;
+		}
+		if (swapOut && !TrySwapOutNow(through: true)) return;   // the launcher stays in front, or PLAY wouldn't be seen at the next try
 		await AutoPatchTriggered("PLAY button is ready");
 	}
 
@@ -876,6 +985,7 @@ sealed partial class MainForm
 	[DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 	[DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 	[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+	[DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hWnd);   // false while a question or another window of this program is open
 	[DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
 	[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 	[DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -918,7 +1028,8 @@ sealed partial class MainForm
 		{
 			applyButton.Enabled = true;
 			applyButton.Text = "APPLY MODS";
-			applyButton.Sub = options.autoPatchWhenReady ? "OR WAIT: AUTO-PATCH IS ARMED" : "";
+			applyButton.Sub = repairing ? "THE LAUNCHER REPAIRS FIRST" : repairFirst ? "RESTART THE LAUNCHER FIRST" : gameInTheWay ? "CLOSE THE GAME FIRST"
+				: options.autoPatchWhenReady && !autoPatchDone ? "OR WAIT: AUTO-PATCH IS ARMED" : "";
 		}
 		applyButton.Invalidate();
 	}
@@ -995,37 +1106,89 @@ sealed partial class MainForm
 		finally { patchStarting = false; }
 	}
 
+	string NotCleanYet => WaitsForLauncher && !IsGameRunning(installFolder) ? "The launcher isn't through yet. " + PatchAgain
+		: SwapOutPending
+		? "FAST SWAP: a game file is still in use, so the clean archives aren't all back yet - not patching on top of that. " + (launcherOverride
+			? "Patch again once it is free."
+			: IsGameRunning(installFolder) ? "Close the game, then patch again once the console says they're back."
+			: "It keeps trying every 5 seconds. Don't press PLAY before the console says they're back, then patch again.")
+		: "FAST SWAP: modded archives are still in the game folder. Close the launcher and start it again with OPEN LAUNCHER" + (HasLists ? " so that they are repaired" : "") + ", then patch again.";
+
+	const string ArchivesInUse = "FAST SWAP: the game is running, so its archives stay as they are now. Close it, then press APPLY MODS again.";
+
 	async Task RunPatchCoreAsync()
 	{
 		if (isBusy) return;
-		if (SwapOutPending && !TrySwapOutNow())
+		repairFirst = repairing = false;   // found out again
+		launcherLeft = null;   // what goes in now stays in, until a launcher has been opened and closed again
+		changerSince = othersSince = fileChangerOpen;
+		sessionOver = patchUndone = false;
+		bool withLauncher = IsProcessRunning(LAUNCHER_PROCESS, installFolder);
+		if (SwapOutPending && (IsGameRunning(installFolder) || !TrySwapOutNow(through: true)))   // PLAY is lit, or the user says so
 		{
-			logger.Warning("FAST SWAP: a game file is still in use, so the clean archives aren't all back yet - not patching on top of that. It keeps trying every 5 seconds; patch again once the console says they're back.");
+			logger.Warning(NotCleanYet);
 			return;
 		}
 
-		// always patch from what is on disk right now
-		ReloadDocument(false, null);
+		// always patch from what is on disk right now. A line in BROKEN that is fine again goes in with it, only not while the game runs:
+		// nothing can go in then, and the list has to stay the one that is in. If the list can't be saved right now, no message box yet:
+		// a patch that starts by itself would wait for the click. The look after the patch or the swap-in tries again, and shows it. That one
+		// comes when the run is over: as long as nobody has clicked the box away, the next patch would not start
+		bool saved = true;
+		if (ReloadDocument(false, null) == Reload.Failed) saved = false;
+		else if (!IsGameRunning(installFolder)) saved = ReturnFixedBroken(box: false);
 		RefreshIssues(false);
 
-		config.torFiles = GetTorFileList();
-		if (config.torFiles == null) return;
-		config.createBackup = options.createBackup;
+		// Only "full" from here on: when the run waits for a file, F5 or a saved settings.txt puts a new object into "config" meanwhile.
+		// The same goes for the numbers of the lines that failed: they are for this list.
+		var full = config;
+		var ranLines = doc.Lines;
+		full.torFiles = GetTorFileList();
+		if (full.torFiles == null) return;
+		full.createBackup = options.createBackup;
 		guard.GameDir = installFolder;
-		config.backupIsStale = guard.BackupIsStale;   // after a game update, refresh backups from the new clean archives
+		full.backupIsStale = guard.BackupIsStale;   // after a game update, refresh backups from the new clean archives
+		full.holdsMods = swap.HoldsMods;
 		// the game opening archives mid-patch reads them half-written and crashes on its first loading screen
 		string gameFolder = installFolder;
-		config.stopCheck = () => IsGameRunning(gameFolder)
+		full.stopCheck = () => IsGameRunning(gameFolder)
 			? "The game was started while patching was still running. Close the game, patch again, and wait for FILES PATCHED before clicking PLAY."
 			: null;
 
 		// FAST SWAP: swap the cached modded set in, or patch and cache the result
 		string modsKey = SwapManager.ModsKey(doc);
-		var fingerprint = SwapManager.Fingerprints(config);
-		bool building = false;
+		var fingerprint = SwapManager.Fingerprints(full);
+		bool building = false, onTop = false;
 		SwapManager.PartialPlan partial = null;
-		Config runConfig = config;
-		bool anythingToPatch = config.changeList.Count + config.hashChangeList.Count + config.nodeChangeList.Count + config.wemChangeList.Count > 0;
+		Config runConfig = full;
+		bool wereIn = swap.State.Live is not ("clean" or "none");   // the mods of an earlier patch
+		bool anythingToPatch = full.changeList.Count + full.hashChangeList.Count + full.nodeChangeList.Count + full.wemChangeList.Count > 0;
+		swap.GameDir = installFolder;
+		listsThen = SwapManager.ReadManifest(installFolder, logger).key;
+		// FAST SWAP was switched off while its mods were in: they come out first, or this patch would go on top of them
+		if (!ui.FastSwap && wereIn)
+		{
+			if (IsGameRunning(installFolder))
+			{
+				logger.Warning(ArchivesInUse);
+				PatchStopped("not patched: the game is running - see console");
+				return;
+			}
+			TrySwapOutNow(through: true);
+			if (swap.State.Live is not ("clean" or "none"))
+			{
+				logger.Warning(NotCleanYet);
+				PatchStopped("not patched: the game folder isn't clean - see console");
+				return;
+			}
+		}
+		// half a patch without the cache is in, or FAST SWAP left modded archives for the launcher to repair and was switched off since
+		if (HalfPatched() || !ui.FastSwap && anythingToPatch && swap.ModdedLeft())
+		{
+			logger.Warning(NotCleanYet);
+			PatchStopped("not patched: modded archives are still in the game folder - see console");
+			return;
+		}
 		if (ui.FastSwap && !anythingToPatch && swap.State.Live != "modded")
 			logger.Log("FAST SWAP: no mods are switched on - nothing to cache.");
 		if (ui.FastSwap && (anythingToPatch || swap.State.Live == "modded"))
@@ -1033,27 +1196,47 @@ sealed partial class MainForm
 			try
 			{
 				swap.GameDir = installFolder;
+				// asked once: the other program can let go of the file any moment. While the game runs nothing can go in, so what is in is fine
+				bool leftOutCanGoIn = swap.LeftOutCanGoIn() && !IsGameRunning(installFolder);
+				bool ModsAreIn() => swap.ModdedIntact() && swap.State.ModsKey == modsKey && !leftOutCanGoIn;
+				if (swap.State.Live is not ("clean" or "none") && !ModsAreIn() && IsGameRunning(installFolder))
+				{
+					logger.Warning(ArchivesInUse);
+					PatchStopped("not patched: the game is running - see console");
+					return;
+				}
 				swap.Recover();
 				if (swap.State.Live == "modded")
 				{
-					if (swap.ModdedIntact() && swap.State.ModsKey == modsKey)
+					if (ModsAreIn())
 					{
 						logger.Log("FAST SWAP: the modded archives are already in the game folder - nothing to do.");
 						await FinishSwapIn(0);
+						if (!saved) BeginInvoke(() => { ReturnFixedBroken(); });
 						return;
 					}
-					swap.SwapOut();
+					StartRunTimer("PREPARING...");
+					await BusyAsync(() => SafeFile.Retry(() => swap.SwapOut(tries: 1)));   // an archive can be in use for a moment
+					StopRunTimer("");
 				}
-				var took = swap.TrySwapIn(modsKey, out string why);
+				if (swap.ModdedLeft())
+				{
+					logger.Warning(NotCleanYet);
+					PatchStopped("not patched: modded archives are still in the game folder - see console");
+					return;
+				}
+				var (took, why, gaveUp) = await SwapInAsync(modsKey, withLauncher);
+				if (gaveUp) return;
 				if (took != null)
 				{
 					await FinishSwapIn(took.Value);
+					if (!saved) BeginInvoke(() => { ReturnFixedBroken(); });
 					return;
 				}
 				string noPartial = null;
-				var full = config;
-				// file-table reads and cache housekeeping: off the UI thread
-				partial = await Task.Run(() => swap.TryPlanPartial(full, fingerprint, replacer, out noPartial));
+				StartRunTimer("PREPARING...");
+				// file-table reads and cache housekeeping
+				await BusyAsync(() => partial = swap.TryPlanPartial(full, fingerprint, replacer, out noPartial));
 				if (partial != null)
 				{
 					runConfig = partial.Config;
@@ -1064,68 +1247,208 @@ sealed partial class MainForm
 				{
 					logger.Log("FAST SWAP: full rebuild this time (" + (why ?? "no cache yet") + (noPartial != null && why != null && !why.Contains("no cache") ? "; " + noPartial : "") + ") - the result is cached for next time.");
 					string notCaching = null;
-					building = await Task.Run(() => swap.PrepareBuild(full, out notCaching));
+					await BusyAsync(() => building = swap.PrepareBuild(full, out notCaching));
 					if (!building) logger.Warning("FAST SWAP: not caching this run - " + notCaching + ".");
+					onTop = swap.OnTop;
 				}
+			}
+			catch (OperationCanceledException ex)   // the game was started during the preparations: nothing has been changed yet
+			{
+				logger.Error("Patching failed: " + ex.Message);
+				PatchStopped("not patched: the game is running - see console");
+				return;
+			}
+			catch (SwapManager.ArchiveChanged ex)
+			{
+				logger.Error("Patching stopped: " + ex.Message);
+				await PatchUndoneAsync(cached: true, ArchiveWasChanged);
+				return;
 			}
 			catch (Exception ex)
 			{
-				logger.Error("FAST SWAP problem, patching normally: " + ex.Message);
-				config.beforeArchiveWrite = null;
-				if (partial != null) try { await Task.Run(swap.AbortBuild); } catch { }
+				full.beforeArchiveWrite = null;
 				partial = null;
-				runConfig = config;
+				runConfig = full;
 				building = false;
+				logger.Error($"FAST SWAP problem: {SwapProblem(ex, out string holder)}.");   // before CleanAgainAsync, that moves other files
+				bool cacheFile = SwapManager.LastMove?[0].StartsWith(SwapManager.CacheRoot, StringComparison.OrdinalIgnoreCase) == true;
+				// with a swap or a build stopped half-way some archives are modded already: patching those again breaks them (C5)
+				if (!await CleanAgainAsync())
+				{
+					logger.Warning(NotCleanYet);
+					PatchStopped("not patched: the game folder isn't clean - see console");
+					return;
+				}
+				// Patching normally would leave no clean copies: the archives would stay modded after the game. That is only for problems that
+				// trying again doesn't solve.
+				if (SafeFile.InUse(ex) || holder.Length > 0)
+				{
+					logger.Error("FAST SWAP: the mods are not in, all archives are clean. Once that file is free, press APPLY MODS again.");
+					if (cacheFile) logger.Log("FAST SWAP: if it never gets free: with FAST SWAP switched off the mods are patched in without the cache.");
+					PatchStopped(NotIn(inUse: true));
+					return;
+				}
+				logger.Warning("FAST SWAP: all archives are clean - patching normally.");
 			}
 		}
+		// They are repaired. (Without the cache the list stays: after RESET PATCH STATE nothing else notices that the same mods are in again)
+		if (building) halfPatched = new();
 
 		if (overlay != null && !overlay.IsDisposed && overlay.Visible) overlay.BeginWork();
 
 		SetBusy(true);
 		ShowPatchSummary(null);
-		progressBar.Maximum = Math.Max(1, config.torFiles.Count);
+		progressBar.Maximum = Math.Max(1, full.torFiles.Count);
 		progressBar.Value = 0;
 		StartRunTimer("PATCHING...");
 
 		ReplaceResult result = null;
+		bool changed = false;
 		var cfg = runConfig;
+		var before = new Dictionary<string, long[]>(StringComparer.OrdinalIgnoreCase);
 		try
 		{
+			foreach (string archive in cfg.torFiles) before[archive] = SwapManager.Stamp(archive);
 			// an incremental rebuild with nothing to rewrite (e.g. only a line nobody wins with changed)
 			result = partial != null && cfg.torFiles.Count == 0 ? new ReplaceResult() : await Task.Run(() => replacer.Replace(cfg));
+		}
+		catch (SwapManager.ArchiveChanged ex)
+		{
+			changed = true;
+			logger.Error("Patching stopped: " + ex.Message);
 		}
 		catch (Exception ex)
 		{
 			logger.Error("Patching failed: " + ex.Message);
 			logger.Error(ex.ToString());
+			swap.RanFull = SafeFile.DiskFull(ex);
 		}
 		finally
 		{
 			Helpers.ReleaseCodecs();
 			// update guard: whatever this run wrote is modded until FAST SWAP, the guard or the launcher replaces it
-			try { if (cfg.modifiedArchives.Count > 0) guard.RecordPatched(cfg.modifiedArchives); }
+			try { if (cfg.modifiedArchives.Count > 0) guard.RecordPatched(cfg.modifiedArchives, a => SwapManager.Left(cfg, a)); }
 			catch (Exception ex) { logger.Warning("Update guard: could not record the patched archives: " + ex.Message); }
 			logger.Flush();
 			SetBusy(false);
 			ReleaseMemoryLater();
 		}
 
-		if (result == null)
+		var earlier = lastWritten;
+		// an archive whose mod files are all missing was only opened
+		lastWritten = cfg.modifiedArchives.ToDictionary(a => a, a => SwapManager.Left(cfg, a))
+			.Where(a => !SwapManager.SameStamp(a.Value, before.GetValueOrDefault(a.Key))).ToDictionary(a => a.Key, a => a.Value);
+		if (lastWritten.Count > 0) backupsDue = false;
+		if (!building)
+			try { swap.NotePatched(lastWritten); }
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.Warning("FAST SWAP: could not note which archives are modded: " + ex.Message); }
+
+		if (changed)
 		{
-			if (building) try { await Task.Run(swap.AbortBuild); } catch (Exception ex) { logger.Error("FAST SWAP: could not put the clean copies back: " + ex.Message); }
-			StopRunTimer("FAILED");
+			if (lastWritten.Count == 0) lastWritten = earlier;   // (see below)
+			await PatchUndoneAsync(building, ArchiveWasChanged);
 			return;
 		}
-		if (building)
+		if (result == null)
 		{
+			if (building)
+			{
+				bool clean = await CleanAgainAsync();
+				if (!clean) logger.Warning(NotCleanYet);
+				PatchStopped(clean ? NotIn(inUse: false) : "not patched: the game folder isn't clean - see console");
+				return;
+			}
+			if (lastWritten.Count > 0)
+			{
+				halfPatched = lastWritten;
+				logger.Warning(NotCleanYet);
+				PatchStopped("stopped half-way: some archives are modded already - see console");
+				return;
+			}
+			if (wereIn && swap.State.Live is "clean" or "none")   // this run has taken out what an earlier one had put in, and nothing went in instead
+			{
+				PatchStopped(NotIn(inUse: false));
+				return;
+			}
+			lastWritten = earlier;   // nothing was written: what an earlier patch has put in is still in
+			StopRunTimer("FAILED");
+			HideOverlay();
+			return;
+		}
+		var undone = SwapManager.Undone(cfg);   // (see below. What the File Changer has written stays in, but it isn't swapped in next time)
+		if (building && (undone.Count == 0 || changerSince))
+		{
+			Exception problem = null;
 			try
 			{
-				var res = result;
-				var plan = partial;
-				if (plan != null) await Task.Run(() => swap.CompletePartial(plan, fingerprint, modsKey, res.seconds));
-				else await Task.Run(() => swap.CompleteBuild(cfg, fingerprint, modsKey, res.seconds));
+				await BusyAsync(() =>
+				{
+					if (partial != null) swap.CompletePartial(partial, fingerprint, modsKey, result.seconds);
+					else swap.CompleteBuild(cfg, fingerprint, modsKey, result.seconds);
+				});
 			}
-			catch (Exception ex) { logger.Error("FAST SWAP: could not record the cache: " + ex.Message); }
+			catch (Exception ex) { problem = ex; swap.RanFull = SafeFile.DiskFull(ex); }
+
+			if (problem is SwapManager.ArchiveChanged)   // one that this rebuild reuses
+			{
+				logger.Error("Patching stopped: " + problem.Message);
+				await PatchUndoneAsync(cached: true, ArchiveWasChanged);
+				return;
+			}
+			// After a full patch all mods are in the game folder, with or without a cache. After a partial one the reused archives
+			// go in here. Without them some mods would be missing, or even an archive: don't call that patched and press PLAY.
+			if (problem != null && partial != null && swap.State.Live != "modded")
+			{
+				string reason = SwapProblem(problem, out string holder);   // before CleanAgainAsync, that moves other files
+				bool inUse = SafeFile.InUse(problem) || holder.Length > 0;
+				bool clean = await CleanAgainAsync();
+				if (clean && inUse && swap.HasCache)   // the rebuild is kept, so what is left is the swap at PLAY: that waits for the file
+				{
+					var sinceStart = runStopwatch;
+					try
+					{
+						var (_, why, gaveUp) = await SwapInAsync(modsKey, withLauncher, asItIs: true);
+						if (gaveUp) return;
+						if (why != null) (reason, inUse) = (why, false);
+					}
+					catch (Exception ex)
+					{
+						(reason, inUse) = (SwapProblem(ex, out holder), SafeFile.InUse(ex) || holder.Length > 0);
+						clean = await CleanAgainAsync();
+					}
+					runStopwatch = sinceStart;
+				}
+				if (swap.State.Live != "modded")
+				{
+					logger.Error($"FAST SWAP: could not swap in the archives that didn't need a rebuild: {reason}.");
+					logger.Warning(!clean ? NotCleanYet : "FAST SWAP: the mods are not in. " + (swap.HasCache
+						? "The rebuild is kept: press APPLY MODS again to swap it in." : "Press APPLY MODS to patch again."));
+					PatchStopped(NotIn(inUse));
+					return;
+				}
+				logger.Log("FAST SWAP: that file is free again, the mods are in the game folder now.");
+				problem = null;
+			}
+			if (problem != null) logger.Error("FAST SWAP: could not record the cache: " + problem.Message);
+		}
+		else if (!building && ui.FastSwap)
+			try { swap.Measure(cfg, lastWritten); }
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // then the next one doesn't know it either
+
+		// A launcher that was opened during the run, or that was still checking, takes what has been patched for damaged and repairs it. The mods
+		// in there are gone again, so this isn't a finished patch.
+		if (undone.Count == 0) undone = SwapManager.Undone(cfg);
+		if (undone.Count > 0)
+		{
+			string which = $"{undone.Count} archive(s) were changed while the patch was still running (e.g. {Path.GetFileName(undone[0])}). ";
+			// The File Changer writes into them too, and that stays in, as it does after a patch
+			if (changerSince) logger.Warning(which + "The SWTOR File Changer was open meanwhile, so that was probably its work. The mods stay in.");
+			else
+			{
+				logger.Error(which + "A launcher that is opened during a patch takes the patched archives for damaged and repairs them. Their mods are missing again, so this patch doesn't count.");
+				await PatchUndoneAsync(building, RepairedByLauncher);
+				return;
+			}
 		}
 
 		progressBar.Value = progressBar.Maximum;
@@ -1134,9 +1457,12 @@ sealed partial class MainForm
 
 		hasPatched = true;
 		patchedThisCycle = true;
+		// Without the cache: another launcher that was opened during this run can have looked at the archives before they were patched, so it won't
+		// repair them. They count as patched for that one too, or the automatic patch would put the mods in twice.
+		if (!building && launcherOpen) launcherLeft = null;
 		UpdatePatchStatus();
 		UpdateChangeButtonState();
-		ShowPatchSummary(result);
+		ShowPatchSummary(result, onTop);
 		if (partial != null)
 		{
 			summary.Clear();
@@ -1145,20 +1471,20 @@ sealed partial class MainForm
 		}
 		if (options.playSoundOnPatchComplete) System.Media.SystemSounds.Asterisk.Play();
 		// before PLAY is clicked for the user: a stale whole-file mod is worth stopping for
-		await CheckStaleListsAsync(config);
+		await CheckStaleListsAsync(full);
 		if (options.autoClickPlayAfterPatch) await AutoClickPlayButtonAsync();
-		// a partial run only covers some lines: personal best and "failed in last patch" need a full one
+		// a partial run only covers some lines: no personal best, and it says nothing about the others
 		if (partial == null) RecordPersonalBest(result);
-		if (partial == null) Broken.RecordPatch(result, doc);
-		if (result.erroredLines.Count > 0)
-			logger.Warning("Lines that failed can be parked with LIBRARY > BROKEN > MOVE PROBLEM LINES TO BROKEN; they come back after a patch applies them.");
-		ReturnFixedBroken();
+		Broken.RecordPatch(result, ranLines, partial?.Config);
+		if (result.erroredLines.Count > 0 && Broken.Candidates(doc).Count > 0)   // a file that was only in use for a moment is no problem any more
+			logger.Warning("Lines that failed can be parked with LIBRARY > BROKEN > MOVE PROBLEM LINES TO BROKEN; they come back by themselves once they're fixed.");
+		BeginInvoke(() => { ReturnFixedBroken(); });
 
 		if (result.erroredLines.Count > 0)
 		{
 			foreach (int n in result.erroredLines.OrderBy(n => n).Take(20))
 			{
-				var l = n - 1 >= 0 && n - 1 < doc.Lines.Length ? doc.Lines[n - 1] : null;
+				var l = n - 1 >= 0 && n - 1 < ranLines.Length ? ranLines[n - 1] : null;
 				logger.Warning($"  line {n}: {l?.Mod?.DisplayTitle ?? "?"}  //  {l?.Target}");
 			}
 		}
@@ -1168,7 +1494,12 @@ sealed partial class MainForm
 	void UpdatePatchStatus()
 	{
 		if (isBusy) return;
-		if (hasPatched)
+		if (SwapOutPending && swtorUp && !gameRunning && !launcherOverride)   // the launcher is open and an archive may be missing
+		{
+			progressBar.Caption = WaitsForLauncher ? "THE LAUNCHER ISN'T THROUGH YET" : "WAITING FOR A GAME FILE - DON'T PRESS PLAY YET";
+			progressBar.CaptionColor = WaitsForLauncher ? Skin.Warn : Skin.Alert;
+		}
+		else if (hasPatched)
 		{
 			progressBar.Caption = lastElapsedText.Length > 0 ? "FILES PATCHED  " + lastElapsedText : "FILES PATCHED";
 			progressBar.CaptionColor = Skin.On;
@@ -1183,6 +1514,11 @@ sealed partial class MainForm
 			progressBar.Caption = "WAITING FOR LAUNCHER";
 			progressBar.CaptionColor = Skin.Warn;
 		}
+		else if (repairFirst || gameInTheWay)
+		{
+			progressBar.Caption = repairing ? "WAITING FOR THE LAUNCHER'S REPAIR" : repairFirst ? "CLOSE THE LAUNCHER, THEN OPEN IT AGAIN" : "CLOSE THE GAME TO PATCH";
+			progressBar.CaptionColor = repairing ? Skin.Warn : Skin.Alert;
+		}
 		else
 		{
 			progressBar.Caption = "READY TO PATCH";
@@ -1194,6 +1530,7 @@ sealed partial class MainForm
 	{
 		patchedThisCycle = false;
 		hasPatched = false;
+		repairFirst = repairing = false;
 		lastElapsedText = "";
 		ShowPatchSummary(null);
 		progressBar.Value = 0;
@@ -1205,15 +1542,18 @@ sealed partial class MainForm
 	void ResetPatchStateManual()
 	{
 		if (isBusy) return;
+		autoPatchDone = false;
+		undonePatches = 0;
 		ResetPatchState();
 		logger.Log("Patch state reset.");
 	}
 
-	void ShowPatchSummary(ReplaceResult result)
+	void ShowPatchSummary(ReplaceResult result, bool notCached = false)
 	{
 		lastPatchResult = result;
 		summary.Clear();
 		if (result == null) return;
+		if (notCached) summary.Add("not cached - see console  //  ", Skin.Warn);   // in front: a narrow window cuts the end off
 		string breakdown = result.texturesApplied + " textures, " + result.fxApplied + " FX, " + result.nodesApplied + " nodes, "
 		                   + (result.soundsApplied > 0 ? result.soundsApplied + " sounds, " : "") + result.otherApplied + " other";
 		summary.Add(result.modsApplied + " mods applied (" + breakdown + ")", Skin.On);
@@ -1274,7 +1614,7 @@ sealed partial class MainForm
 	// OPEN LAUNCHER is locked while the launcher or the game is running (started here or anywhere else)
 	void UpdateLauncherButton()
 	{
-		bool enable = !isBusy && !guardInFlight && !swtorUp && !launcherLockTimer.Enabled && !SwapOutPending;
+		bool enable = !isBusy && !guardInFlight && !swtorUp && !launcherLockTimer.Enabled && !SwapOutPending && !gameClosed;
 		if (btnLauncher.Enabled != enable) btnLauncher.Enabled = enable;
 	}
 
@@ -1297,6 +1637,7 @@ sealed partial class MainForm
 		if (!File.Exists(launcherPath)) { logger.Error("Could not find launcher.exe in " + installFolder); return; }
 
 		// a game update applied over modded archives breaks them - the launcher only ever sees clean ones
+		if (!SwappedOutForLauncher()) return;
 		if (!await GuardBeforeLauncherAsync(interactive: true)) return;
 		if (IsProcessRunning(LAUNCHER_PROCESS, installFolder) || IsGameRunning(installFolder)) return;   // started elsewhere meanwhile
 
@@ -1306,6 +1647,7 @@ sealed partial class MainForm
 		{
 			Process.Start(new ProcessStartInfo(launcherPath) { UseShellExecute = true, WorkingDirectory = installFolder });
 			logger.Log("Launcher started.");
+			launcherLeft = 0;   // a new session, however soon it comes after the last one: what went in before it doesn't count any more
 		}
 		catch (Exception ex) { logger.Error("Could not start the launcher: " + ex.Message); return; }
 
@@ -1425,6 +1767,11 @@ sealed partial class MainForm
 		if (isBusy) return;
 		const string title = "Check game archives";
 		string folder = await GameFolderWithGameClosedAsync(title, "CHECK GAME ARCHIVES");
+		while (folder != null && (isBusy || patchStarting || guardInFlight))   // the game was closed for this, and the clean archives are already going back
+		{
+			await Task.Delay(100);
+			if (!isBusy && !patchStarting && !guardInFlight) folder = await GameFolderWithGameClosedAsync(title, "CHECK GAME ARCHIVES");   // in case a launcher was opened meanwhile
+		}
 		if (folder == null) return;
 
 		SetBusy(true);
@@ -1444,31 +1791,52 @@ sealed partial class MainForm
 			SetBusy(false);
 			return;
 		}
-		SetBusy(false);
-
 		if (broken.Count == 0)
 		{
 			logger.Log("CHECK GAME ARCHIVES: every archive is whole.");
+			logger.Flush();
+			SetBusy(false);   // before the message: when the game was closed for this, the clean archives come back now
 			MessageBox.Show(this, "Every game archive is whole.", Skin.Caption(title), MessageBoxButtons.OK, MessageBoxIcon.Information);
 			return;
 		}
-		foreach (var b in broken) logger.Warning($"CHECK GAME ARCHIVES: {b.Name} is broken - {b.Why}");
-		double gb = broken.Sum(b => b.Size) / 1024.0 / 1024 / 1024;
-		string shown = string.Join("\n", broken.Take(15).Select(b => "   " + b.Name)) + (broken.Count > 15 ? $"\n   ... and {broken.Count - 15} more (see the console)" : "");
-		if (MessageBox.Show(this, $"{broken.Count} archive(s) are broken ({gb:F1} GB):\n\n{shown}\n\nMove them to {Path.GetFileName(StuckUpdateFix.QuarantineDir(folder))}\\ so the launcher downloads clean copies? Nothing is deleted.\n\nAfterwards: start the launcher, let it finish, check the game starts, then apply mods.",
-			    Skin.Caption(title), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-			return;
-
-		SetBusy(true);
+		// Opened by its icon meanwhile: what the launcher is using or repairing just then can look broken too, and it doesn't notice what is moved away under it
+		bool LauncherOrGame() => IsProcessRunning(LAUNCHER_PROCESS, folder) || IsGameRunning(folder);
+		bool opened = LauncherOrGame();
+		// Busy until the question is answered. If the clean archives came back under it, YES would set those aside, and the broken ones would stay in the cache.
 		try
 		{
-			int n = await Task.Run(() => StuckUpdateFix.SetAsideBroken(broken, folder, logger));
-			logger.Log($"CHECK GAME ARCHIVES: {n} of {broken.Count} broken archive(s) set aside. Open the launcher and let it download them, then apply mods.");
-			if (Directory.Exists(AppPaths.BackupPath))
-				logger.Warning("backup\\ still holds copies from before this game update. RESTORE BACKUP would put those older versions back; move the folder aside once the game works so the next patch makes fresh ones.");
+			if (!opened)
+			{
+				foreach (var b in broken) logger.Warning($"CHECK GAME ARCHIVES: {b.Name} is broken - {b.Why}");
+				double gb = broken.Sum(b => b.Size) / 1024.0 / 1024 / 1024;
+				string shown = string.Join("\n", broken.Take(15).Select(b => "   " + b.Name)) + (broken.Count > 15 ? $"\n   ... and {broken.Count - 15} more (see the console)" : "");
+				if (MessageBox.Show(this, $"{broken.Count} archive(s) are broken ({gb:F1} GB):\n\n{shown}\n\nMove them to {Path.GetFileName(StuckUpdateFix.QuarantineDir(folder))}\\ so the launcher downloads clean copies? Nothing is deleted.\n\nAfterwards: start the launcher, let it finish, check the game starts, then apply mods.",
+					    Skin.Caption(title), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+					return;
+				opened = LauncherOrGame();
+			}
+			if (opened)
+			{
+				foreach (var b in broken) logger.Log($"CHECK GAME ARCHIVES: {b.Name} - {b.Why}");
+				logger.Warning("CHECK GAME ARCHIVES: the launcher or the game was opened in the meantime and may be using the archives above. Nothing was moved. Check again when it is closed.");
+				progressBar.Caption = "CHECK AGAIN";
+			}
+			else
+			{
+				// A launcher that was opened and closed again in the meantime can have repaired some of them
+				var still = await Task.Run(() => broken.Where(b => StuckUpdateFix.CheckArchive(b.Path) != null).ToList());
+				if (still.Count < broken.Count) logger.Log($"CHECK GAME ARCHIVES: {broken.Count - still.Count} of {broken.Count} broken archive(s) have been repaired meanwhile and stay where they are.");
+				if (still.Count == 0) { progressBar.Caption = "ARCHIVES OK"; return; }
+				int n = await Task.Run(() => StuckUpdateFix.SetAsideBroken(still, folder, logger));
+				logger.Log($"CHECK GAME ARCHIVES: {n} of {still.Count} broken archive(s) set aside. Open the launcher and let it download them, then apply mods.");
+				if (Directory.Exists(AppPaths.BackupPath) && !HasLists)   // with the lists, RESTORE BACKUP skips the older ones, and the next patch replaces them
+					logger.Warning("backup\\ may still hold copies from before this game update. RESTORE BACKUP would put those older versions back. Press TOOLS → FAST SWAP: CLEAR CACHE, let Steam verify the game files, then move that folder aside, so that the next patch makes fresh ones.");
+			}
 		}
 		finally { logger.Flush(); SetBusy(false); }
-		ResetPatchState();
+		if (!opened) ResetPatchState();
+		else MessageBox.Show(this, "The launcher or the game was opened in the meantime. What it is using or repairing can look broken then, so nothing was moved.\n\nLet a repair finish, close it, then press CHECK GAME ARCHIVES again.",
+			Skin.Caption(title), MessageBoxButtons.OK, MessageBoxIcon.Information);
 	}
 
 	// Closes launcher.exe and the game (either client) from this game folder. False when one is still running afterwards.
@@ -1481,7 +1849,7 @@ sealed partial class MainForm
 					try
 					{
 						string path = p.MainModule?.FileName;
-						if (path != null && !path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+						if (path != null && !IsIn(path, folder.TrimEnd('\\') + "\\")) continue;
 						p.Kill(entireProcessTree: true);
 						p.WaitForExit(5000);
 					}
@@ -1508,7 +1876,11 @@ sealed partial class MainForm
 			if (swap.State.Live == "modded") swap.SwapOut();
 			swap.Discard();
 		}
-		catch (Exception ex) { logger.Warning("FAST SWAP: could not clear the cache before restoring: " + ex.Message); }
+		catch (Exception ex)
+		{
+			logger.Warning($"FAST SWAP: could not clear the cache before restoring: {SwapProblem(ex, out _)}.");
+			FinishSwapOut();
+		}
 
 		string[] files = Directory.Exists("backup") ? Directory.GetFiles("backup", "*.tor", SearchOption.TopDirectoryOnly) : Array.Empty<string>();
 		string folder = installFolder;
@@ -1679,10 +2051,15 @@ sealed partial class MainForm
 		{
 			swap.GameDir = installFolder;
 			if (!Directory.Exists(Path.Combine(installFolder, "Assets"))) return;
-			swap.Recover();
+			bool game = IsGameRunning(installFolder);
+			gameRunning |= game;   // if it is gone when processWatchTimer first looks, it has been closed
+			bool launcher = IsProcessRunning(LAUNCHER_PROCESS, installFolder);
+			launcherOpen |= launcher;   // the same for the launcher
+			if (game && swap.State.Live is "swapping-in" or "swapping-out" or "building")
+				logger.Warning("FAST SWAP: the last swap or cache build was interrupted. The game is running, so the clean archives are put back when it closes.");
+			else swap.Recover(launcher);
 			if (swap.State.Live == "modded")
 			{
-				bool game = IsGameRunning(installFolder), launcher = IsProcessRunning(LAUNCHER_PROCESS, installFolder);
 				if (game) logger.Log("FAST SWAP: the game is running with the modded archives - they are swapped out when it closes.");
 				else if (!launcher) { logger.Log("FAST SWAP: modded archives were left in the game folder - putting the clean ones back."); swap.SwapOut(); }
 				else logger.Warning("FAST SWAP: the launcher is already open with the modded archives in place - it will repair them, and the next PLAY rebuilds the cache. Start the mod manager before the launcher to avoid this.");
@@ -1690,9 +2067,10 @@ sealed partial class MainForm
 			logger.Log("FAST SWAP: " + (ui.FastSwap ? "on" : "off") + "  //  cache " + swap.Describe().ToLowerInvariant()
 			           + (swap.HasCache ? $"  //  {swap.State.Files.Count} archives, built {swap.State.BuiltAt:MMM d HH:mm}" : ""));
 		}
-		catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && swap.State.Live is "swapping-out" or "swapping-in" or "modded")
+		catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && swap.State.Live is "swapping-out" or "swapping-in" or "building" or "modded")
 		{
-			if (!IsGameRunning(installFolder)) TrySwapOutNow();
+			gameRunning |= IsGameRunning(installFolder);
+			if (!gameRunning) TrySwapOutNow();
 		}
 		catch (Exception ex) { logger.Error("FAST SWAP startup check failed: " + ex.Message); }
 		UpdateReadouts();
@@ -1701,8 +2079,149 @@ sealed partial class MainForm
 
 	void OnGameClosed()
 	{
-		TrySwapOutNow();
+		// (a launcher that stayed open during the game is closed later: then the archives are left for the next one, see OnClosedUnplayed)
+		if (swap.State.ForceCheckNext && !launcherOpen && swap.State.Live is "clean" or "none" && StillIn(lastWritten)) UseUpFullCheck();
+		ModsOut();
+		SayHowToPlayAgain();
 		_ = GuardBeforeLauncherAsync(interactive: false);
+	}
+
+	// The launcher can also be closed without playing, after the mods went in. No game closes then. They stayed in, the next launcher found modded
+	// archives, and its session counted as patched already: no automatic patch. So that is the end of a session like any other.
+	// (another: a launcher is open again)
+	void OnClosedUnplayed(bool another, string client)
+	{
+		bool modsIn = swap.State.Live is not ("clean" or "none");
+		if (SwapOutPending || !modsIn && !hasPatched && !patchedThisCycle && !(backupsDue && StillIn(lastWritten))) { launcherLeft = null; return; }
+		if (client != clientSeen && client != null) logger.Log($"The launcher is closed, but {client}.exe is running from the game folder. The mods stay in until that is closed too.");
+		clientSeen = client;
+		if (client != null) return;
+		launcherLeft = null;
+		// Archives that were patched without the cache are only clean again when the launcher repairs them. Without its file lists (Steam) nobody
+		// knows whether it does, so they still count as patched.
+		if (modsIn ? MayStayIn : !HasLists) return;
+		logger.Log(another ? "Another launcher is open: the session before it is over." : "The launcher is closed and no game is running: this session is over.");
+		bool fullCheck = swap.State.ForceCheckNext;   // then the archives are left for the next launcher, and the update guard would put the backups back
+		ModsOut(another);
+		if (fullCheck && !modsIn && StillIn(lastWritten)) UseUpFullCheck();   // (nothing was modded: it is still to come)
+		if (!another && !fullCheck) _ = GuardBeforeLauncherAsync(interactive: false);
+		backupsDue &= another && !fullCheck;
+	}
+
+	// A launcher that was opened during a patch, but counts as the same one, or as patched too (without the cache), can still repair archives after it.
+	// (Without its file lists nobody knows what a launcher does with the others then: they still count as patched. Unless there are clean copies of them)
+	string Repaired() => changerSince ? null
+		: swap.State.Live == "modded" ? swap.ModsLost()
+		: swap.State.Live is "clean" or "none" or "building" && lastWritten.FirstOrDefault(a => SwapManager.Replaced(a.Key, a.Value)).Key is string archive
+			&& (CacheNotRecorded || SwapManager.Lists(installFolder, logger, listsThen) is { all: true, sizes.Count: > 0 }) ? archive : null;
+	bool CacheNotRecorded => swap.State.Live == "building";   // after a patch that went well
+
+	void OnRepaired(string archive)
+	{
+		string name = Path.GetFileName(archive);
+		bool lastSession = sessionOver;
+		if (lastSession) logger.Log($"The launcher repairs the archives of the last session now (e.g. {name}), so that patch doesn't count any more.");
+		else logger.Error($"A launcher has repaired patched archives, or updated them (e.g. {name}). Their mods are missing again, so the last patch doesn't count any more.");
+		void Say(string text) { if (lastSession) logger.Log(text); else logger.Warning(text); }
+		if (!lastSession) CountUndone();
+		if (swap.State.Live == "modded" || CacheNotRecorded) ModsOut(another: true);
+		else
+		{
+			ResetPatchState();
+			halfPatched = StillToRepair();
+			repairFirst = repairing = HalfPatched();
+			backupsDue = true;
+		}
+		if (repairFirst) Say("It has to repair the others first. " + OnceRepaired);
+		else if (!SwapOutPending || WaitsForLauncher) Say(SwapOutPending ? NotCleanYet : "All archives are clean. " + PatchAgain);
+		if (lastSession) return;
+		summary.Clear();
+		summary.Add($"{(repairFirst ? "some mods are missing" : "mods not in")}: {RepairedByLauncher} - see console", Skin.Alert);
+	}
+
+	const string RepairedByLauncher = "a launcher has repaired patched archives";
+	string ArchiveWasChanged => changerSince ? "an archive was changed during the patch" : "a launcher has changed an archive";
+
+	// A launcher has undone this patch, or it has changed an archive before the turn of that one came, so the patch has stopped. What has got in comes
+	// out again, and the automatic patch starts anew once that launcher is through.
+	async Task PatchUndoneAsync(bool cached, string why)
+	{
+		patchUndone = true;
+		CountUndone();
+		bool clean, playing = ClientRunning(installFolder) != null;
+		if (cached) clean = !playing && await CleanAgainAsync();   // nothing is moved under a running game
+		else
+		{
+			halfPatched = StillToRepair();
+			clean = !HalfPatched();
+			backupsDue = true;
+		}
+		logger.Warning(clean ? (changerSince ? "What the patch had written is out again, and maybe what the File Changer has written too. " : "All archives are clean. ") + PatchAgain
+			: swap.ModdedLeft() || HalfPatched() ? "The launcher has to repair the others first. " + OnceRepaired
+			: playing ? "The game is running, so the archives stay as they are now. Close it, then patch again." : NotCleanYet);
+		PatchStopped(clean || WaitsForLauncher ? $"mods not in: {why} - see console"
+			: cached ? "not patched: the game folder isn't clean - see console" : $"some mods are missing: {why} - see console");
+		repairing = repairFirst;
+	}
+
+	// Something undoes every patch: the automatic one doesn't go on with that for ever.
+	void CountUndone()
+	{
+		// (launcherLeft: that launcher is closed already, and the next one starts to count anew)
+		if (++undonePatches < 3 || autoPatchDone || launcherLeft != null || !options.autoPatchWhenReady || !options.watchLauncher) return;
+		autoPatchDone = true;
+		logger.Warning($"That has happened {undonePatches} times since the launcher was opened, so the automatic patch waits for the next launcher start.");
+	}
+
+	// (launcherLeft: the next launcher is open already)
+	bool StartsAgain => options.watchLauncher && options.autoPatchWhenReady && (!autoPatchDone || launcherLeft != null);
+	string PatchAgain => StartsAgain ? "The patch starts again by itself once PLAY is lit." : "Press APPLY MODS again once PLAY is lit.";
+	string OnceRepaired => PatchAgain + " If that doesn't work, close the launcher and open it again.";
+
+	// FULL LAUNCHER CHECK NEXT TIME is meant for one time, and without the cache nothing else says that this was it
+	void UseUpFullCheck()
+	{
+		try { swap.SetForceCheck(false); }
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // the next start of the mod manager reads it once more
+	}
+
+	bool HasLists => SwapManager.ReadManifest(installFolder, logger).sizes.Count > 0;
+	// Steam, not watching the launcher, and the mods are put in before it is opened: it doesn't touch them, and nobody would put them in again
+	bool MayStayIn => !options.watchLauncher && !HasLists;
+
+	// OPEN LAUNCHER while the mods are in: the last launcher was closed without playing a moment ago, or they went in before one was opened. They come
+	// out first. False when an archive is in use: then the launcher isn't started, it would find some of them modded.
+	bool SwappedOutForLauncher()
+	{
+		if (swap.State.Live is "clean" or "none" || launcherOverride || swap.State.ForceCheckNext || MayStayIn || ClientRunning(installFolder) != null) return true;
+		logger.Log("FAST SWAP: the mods are still in. They come out before the launcher starts" + (options.watchLauncher && options.autoPatchWhenReady ? "." : ": press APPLY MODS again when PLAY is lit."));
+		launcherLeft = null;
+		ModsOut();
+		return !SwapOutPending;
+	}
+
+	// A session is over: the clean archives go back, and nothing counts as patched any more.
+	// (another: the next launcher is open already. Modded archives that are left for it are being repaired, so it needn't be started again)
+	void ModsOut(bool another = false)
+	{
+		bool modsWereIn = swap.State.Live is not ("clean" or "none");
+		sessionOver = true;
+		TrySwapOutNow();
+		// Starting the game resets these, except when the launcher stays open or a run was still going on then. The next launcher session
+		// would count as patched. But without FAST SWAP the archives are still modded, and only another launcher start repairs them: the
+		// flags stay then. (Not watching the launcher: they stay too, nothing else warns of patching twice.)
+		if ((hasPatched || patchedThisCycle) && (modsWereIn || options.watchLauncher && !launcherRunning))
+		{
+			ResetPatchState();
+			repairFirst = swap.ModdedLeft();
+			repairing = another && repairFirst;
+		}
+	}
+
+	void SayHowToPlayAgain()
+	{
+		if (launcherRunning && autoPatchDone && options.autoPatchWhenReady && !patchedThisCycle && swap.AllClean && !StillIn(lastWritten))
+			logger.Log("The launcher is still open. To play again with the mods, press APPLY MODS first: the automatic patch waits for the next launcher start.");
 	}
 
 	// ---- stale list check (see StaleListCheck) ----------------------------------------------------
@@ -1828,7 +2347,7 @@ sealed partial class MainForm
 	// Makes sure no modded archive is left for the launcher to update over. Clean backups are copied back
 	// straight away. Archives with no clean copy for this game version can only be set aside for the launcher
 	// to download again: asked first when interactive, otherwise only reported. True when the launcher can
-	// safely start.
+	// safely start. (On Steam it neither downloads nor updates anything, so there it is only reported.)
 	async Task<bool> GuardBeforeLauncherAsync(bool interactive)
 	{
 		if (ShotMode || guardInFlight || isBusy) return !interactive;
@@ -1856,23 +2375,41 @@ sealed partial class MainForm
 			if (restorable.Count > 0)
 			{
 				logger.Log($"Update guard: {restorable.Count} modded archive(s) in the game folder - putting the clean copies back before the launcher sees them.");
+				bool repairs = HasLists;   // (on Steam the launcher repairs nothing: there they all go back, whatever is open)
 				SetBusy(true);
 				StartRunTimer("CLEANING ARCHIVES...");
 				int n;
 				try
 				{
 					var prog = new Progress<(int done, int total)>(p => { progressBar.Maximum = Math.Max(1, p.total); progressBar.Value = Math.Min(p.done, progressBar.Maximum); });
-					n = await Task.Run(() => guard.RestoreClean(restorable, prog));
+					n = await Task.Run(() => guard.RestoreClean(restorable, prog, repairs ? () => IsProcessRunning(LAUNCHER_PROCESS, folder) : null));
 				}
 				finally { logger.Flush(); SetBusy(false); }
 				StopRunTimer(n == restorable.Count ? "CLEAN ARCHIVES BACK" : "PARTLY CLEANED");
 				ResetPatchState();
-				if (n < restorable.Count) return false;
+				if (n < restorable.Count)
+				{
+					var left = findings.Where(f => SwapManager.SameStamp(SwapManager.Stamp(f.Path), f.Found)).ToDictionary(f => f.Path, f => f.Found);
+					if (repairs && left.Count > 0 && IsProcessRunning(LAUNCHER_PROCESS, folder))
+					{
+						logger.Error($"The launcher is open while {left.Count} modded archive(s) are still in the game folder. It repairs them itself, let it finish. Is it about to install a game update? That would break them: close it, and open it again with OPEN LAUNCHER, which puts the clean ones back first.");
+						halfPatched = left;   // nothing is patched on top of them
+						repairFirst = repairing = true;
+						UpdatePatchStatus();
+						UpdateChangeButtonState();
+					}
+					return false;
+				}
 			}
 
 			var noCopy = findings.Where(f => f.Backup == null).ToList();
 			if (noCopy.Count == 0) return true;
 			foreach (var f in noCopy) logger.Warning($"Update guard: {f.Name} is modded ({f.Why}) and has no clean copy for this game version.");
+			if (!HasLists)
+			{
+				logger.Log("Update guard: to get clean archives, let Steam repair them: " + SwapManager.VERIFY + ".");
+				return true;
+			}
 			if (!interactive)
 			{
 				logger.Warning($"Update guard: {noCopy.Count} archive(s) above have no clean copy. OPEN LAUNCHER will ask what to do before starting the launcher.");
@@ -1905,21 +2442,19 @@ sealed partial class MainForm
 	// Puts the clean archives back (or leaves the modded ones for a full launcher check). A file that is
 	// still in use - the game letting go of it, an antivirus scan - starts the 5-second retry instead of
 	// giving up. True when nothing is left to do.
-	bool TrySwapOutNow()
+	// through: the launcher is through with everything, so its lists are right (see SwapManager.LauncherAtWork)
+	bool TrySwapOutNow(bool through = false)
 	{
 		try
 		{
 			swap.GameDir = installFolder;
-			if (swap.State.Live is "swapping-in" or "building") swap.Recover();
-			if (swap.State.Live is "modded" or "swapping-out")
-			{
-				if (swap.State.Live == "modded" && swap.State.ForceCheckNext) swap.ReleaseForLauncherCheck();
-				else swap.SwapOut();
-			}
+			if (swap.State.Live == "building") swap.AbortBuild(!through && LauncherWrites);
+			else if (swap.State.Live == "modded" && swap.State.ForceCheckNext) swap.ReleaseForLauncherCheck();
+			else swap.SwapOut(launcherOpen: !through && LauncherWrites);   // also takes back a swap in that stopped half-way
 			if (SwapOutPending)
 			{
 				swapOutRetryTimer.Stop();
-				logger.Log($"FAST SWAP: clean archives are back (attempt {swapOutAttempts + 1}) - Open launcher is unlocked.");
+				logger.Log($"FAST SWAP: {(swap.AllClean ? "clean archives are back" : "not waiting any more")} (attempt {swapOutAttempts + 1}){(swtorUp ? "." : " - Open launcher is unlocked.")}");
 			}
 			swapLockHolder = "";
 			launcherOverride = false;
@@ -1930,15 +2465,13 @@ sealed partial class MainForm
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 		{
 			swapOutAttempts++;
-			string file = SwapManager.LastMove != null ? Path.GetFileName(SwapManager.LastMove[0]) : "a game archive";
-			var holders = FileLocks.WhoHas(SwapManager.LastMove ?? Array.Empty<string>());
-			if (holders.Count == 0) holders = FileLocks.WhoHas(swap.SwapPaths().ToArray());
-			string holder = string.Join(", ", holders);
-			string inUse = holder.Length > 0 ? $"{file} is in use by {holder}" : $"{file} is in use ({ex.Message.TrimEnd('.')}; the program holding it could not be identified)";
+			notThrough = ex is SwapManager.LauncherAtWork;
+			string inUse = SwapProblem(ex, out string holder);
 			if (!SwapOutPending)
 			{
 				swapOutAttempts = 1;
-				logger.Warning($"FAST SWAP: could not put the clean archives back yet - {inUse}. Trying again every 5 seconds until it works; Open launcher stays locked until then.");
+				logger.Warning($"FAST SWAP: could not put the clean archives back yet - {inUse}.");
+				logger.Warning("FAST SWAP: trying again every 5 seconds until it works. Open launcher stays locked until then.");
 				swapOutRetryTimer.Start();
 			}
 			else if (holder != swapLockHolder && holder.Length > 0)
@@ -1961,11 +2494,124 @@ sealed partial class MainForm
 		}
 	}
 
+	// A swap out that stopped half-way: this tries again until it works. While the game runs, that has to wait until it closes.
+	void FinishSwapOut()
+	{
+		if (swap.State.Live is not ("clean" or "none") && !IsGameRunning(installFolder)) TrySwapOutNow();
+	}
+
+	// What stopped a swap: which file, and the program that has it open when that can be found out.
+	string SwapProblem(Exception ex, out string holder)
+	{
+		holder = "";
+		string reason = ex.Message.TrimEnd('.');
+		if (ex is not (IOException or UnauthorizedAccessException) || ex is SwapManager.LauncherAtWork) return reason;
+		// an archive that can't even be read: only the message says which one it is
+		var files = SwapManager.LastMove ?? (System.Text.RegularExpressions.Regex.Match(ex.Message, "'(.+)'") is { Success: true } named ? new[] { named.Groups[1].Value } : Array.Empty<string>());
+		string file = files.Length > 0 ? Path.GetFileName(files[0]) : "a game archive";
+		// "access denied" can also come from a scanner that has it open; a full disk or a missing file has nothing to do with who does
+		bool inUse = SafeFile.InUse(ex);
+		var holders = inUse || ex is UnauthorizedAccessException ? FileLocks.WhoHas(files) : new();
+		if (inUse && holders.Count == 0) holders = FileLocks.WhoHas(swap.SwapPaths().ToArray());
+		holder = string.Join(", ", holders);
+		return holder.Length > 0 ? $"{file} is in use by {holder}"
+			: inUse ? $"{file} is in use ({reason}; the program holding it could not be identified)"
+			: $"{file} can't be changed ({reason})";
+	}
+
+	static string NotIn(bool inUse) => (inUse ? "mods not in: a game file is in use" : "mods not in") + " - see console";
+
+	// The swap at PLAY. An archive can be in use for a moment (a virus scan, the launcher letting go of it), and a swap in that meets
+	// one is taken back completely, so it is simply tried again for 10 seconds. After that it gives up and says what has the file open.
+	// Patching instead would meet the same file, with the cache thrown away first.
+	// It also gives up when PLAY was pressed too early, or the launcher was closed: no archive may be moved under the game, and without
+	// this launcher the mods would stay in for the next one. (withLauncher: it was open when the run started)
+	async Task<(double? took, string why, bool gaveUp)> SwapInAsync(string modsKey, bool withLauncher, bool asItIs = false)
+	{
+		Stopwatch waiting = null;
+		string gaveUp = null;
+		try
+		{
+			while (true)
+			{
+				string late = IsGameRunning(installFolder) ? "the game is running already"
+					: withLauncher && !IsProcessRunning(LAUNCHER_PROCESS, installFolder) ? "the launcher was closed" : null;
+				if (late != null)
+				{
+					logger.Error($"FAST SWAP: the mods are not in: {late}.{(swap.HasCache ? " The cache is kept." : "")}");
+					gaveUp = $"mods not in: {late} - see console";
+					return (null, null, true);
+				}
+				try { return (swap.TrySwapIn(modsKey, out string why, asItIs), why, false); }
+				catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && swap.State.Live == "clean")
+				{
+					bool last = waiting?.Elapsed.TotalSeconds >= 10;
+					if (last || waiting == null)
+					{
+						string problem = SwapProblem(ex, out string holder);
+						bool inUse = SafeFile.InUse(ex) || holder.Length > 0;
+						logger.Warning($"FAST SWAP: {problem}" + (last ? "." : inUse ? " - waiting for it." : " - trying again."));
+						if (last)
+						{
+							logger.Error($"FAST SWAP: the mods are not in. Once {(inUse ? "that file is free" : "that is solved")}, press APPLY MODS again (the cache is kept).");
+							gaveUp = NotIn(inUse);
+							return (null, null, true);
+						}
+					}
+				}
+				if (waiting == null)
+				{
+					waiting = Stopwatch.StartNew();
+					SetBusy(true);
+					StartRunTimer("WAITING FOR A FILE...");
+				}
+				await Task.Delay(500);
+			}
+		}
+		finally
+		{
+			if (waiting != null) SetBusy(false);
+			if (gaveUp != null) PatchStopped(gaveUp);
+			else if (waiting != null) StopRunTimer("");
+		}
+	}
+
+	// FAST SWAP work that can take a while (big files, waiting for one that is in use): not on the window's thread, and with the buttons off
+	async Task BusyAsync(Action work)
+	{
+		SetBusy(true);
+		try { await Task.Run(work); }
+		finally { SetBusy(false); }
+	}
+
+	// After a swap, a rebuild or a patch that failed: the clean archives back, all of them. False when that didn't work: nothing may be
+	// patched then. (When an archive is in use, it is tried again every 5 seconds.)
+	async Task<bool> CleanAgainAsync()
+	{
+		if (swap.State.Live == "building")
+			try { await BusyAsync(() => swap.AbortBuild(LauncherWrites)); }   // it waits for the clean copies that are still being made
+			catch { }   // the next line tries again and says why it failed
+		if (swap.State.Live is not ("clean" or "none")) TrySwapOutNow();
+		return swap.AllClean;
+	}
+
+	// The caption goes back to READY TO PATCH within a second. The reason stays on the deck until the next run or launcher start.
+	void PatchStopped(string why)
+	{
+		hasPatched = patchedThisCycle = false;   // an earlier run may have set them
+		repairFirst = swap.ModdedLeft() || HalfPatched();
+		gameInTheWay = IsGameRunning(installFolder);
+		StopRunTimer("FAILED");
+		HideOverlay();
+		summary.Clear();
+		summary.Add(why, Skin.Alert);
+	}
+
 	void swapOutRetryTimer_Tick(object sender, EventArgs e)
 	{
 		// the game is up again, or the launcher was opened anyway: wait until they close
-		if (isBusy || gameRunning || (launcherOverride && swtorUp)) return;
-		TrySwapOutNow();
+		if (isBusy || gameRunning || IsGameRunning(installFolder) || (launcherOverride && swtorUp)) return;
+		if (TrySwapOutNow()) SayHowToPlayAgain();
 	}
 
 	// OPEN LAUNCHER is disabled, so its clicks land on the deck. While FAST SWAP is still putting the clean
@@ -2005,17 +2651,29 @@ sealed partial class MainForm
 		progressBar.Value = 1;
 		lastElapsedText = seconds.ToString("F2") + "s";
 		HideOverlay();
+		halfPatched = new();
 		hasPatched = true;
 		patchedThisCycle = true;
 		UpdatePatchStatus();
 		progressBar.Caption = "MODS SWAPPED IN  " + lastElapsedText;
 		UpdateChangeButtonState();
 		summary.Clear();
+		var leftOut = swap.LeftOut();
+		if (leftOut.Count > 0) summary.Add($"{leftOut.Count} mod file(s) left out - see console  //  ", Skin.Alert);   // in front: a narrow window cuts the end off
 		summary.Add($"{swap.State.Files.Count} archives swapped in from the cache (built {swap.State.BuiltAt:MMM d HH:mm}, patching took {swap.State.BuildSeconds:F0}s) - nothing patched", Skin.On);
 		if (seconds > 0) logger.Log($"FAST SWAP: {swap.State.Files.Count} modded archives swapped in in {seconds:F2}s.");
 		if (options.playSoundOnPatchComplete) System.Media.SystemSounds.Asterisk.Play();
 		if (options.autoClickPlayAfterPatch) await AutoClickPlayButtonAsync();
+		if (leftOut.Count > 0) _ = SayLeftOutAsync(leftOut);
 		UpdateReadouts();
+	}
+
+	// Nobody waits for this one: Windows can take a second to find out who has a file open.
+	async Task SayLeftOutAsync(List<string> leftOut)
+	{
+		var holders = await Task.Run(() => FileLocks.WhoHas(leftOut.Take(5).Where(File.Exists).Select(Path.GetFullPath).ToArray()));
+		logger.Warning($"FAST SWAP: {leftOut.Count} mod file(s) left out: {SwapManager.Names(leftOut)}"
+			+ (holders.Count > 0 ? $" (in use by {string.Join(", ", holders)})" : "") + ". The next PLAY that can read them puts them in.");
 	}
 
 	void ClearSwapCache()
@@ -2024,15 +2682,25 @@ sealed partial class MainForm
 		try
 		{
 			swap.GameDir = installFolder;
-			if (swap.State.Live == "modded")
+			if (swap.State.Live is not ("clean" or "none"))
 			{
 				if (IsGameRunning(installFolder)) { logger.Warning("FAST SWAP: close the game first - its archives are the cached ones."); return; }
-				swap.SwapOut();
+				ResetPatchState();   // the mods come out
+				if (swap.State.Live == "building")   // they are in, but the cache could not be recorded
+				{
+					halfPatched = lastWritten;   // one whose clean copy is gone stays modded
+					swap.AbortBuild();
+				}
+				else swap.SwapOut();
 			}
 			swap.Discard();
 			logger.Log("FAST SWAP: cache cleared. The next PLAY patches normally and builds it again.");
 		}
-		catch (Exception ex) { logger.Error("FAST SWAP: could not clear the cache: " + ex.Message); }
+		catch (Exception ex)
+		{
+			logger.Error($"FAST SWAP: could not clear the cache: {SwapProblem(ex, out _)}.");
+			FinishSwapOut();
+		}
 		UpdateReadouts();
 	}
 
@@ -2056,6 +2724,8 @@ sealed partial class MainForm
 		overlayTimer.Stop();
 		readyWatchTimer.Stop();
 		processWatchTimer.Stop();
+		// the launcher was closed without playing just now, and nobody looks any more whether a game comes
+		if (launcherLeft != null && swap.State.Live == "modded" && !MayStayIn && !IsProcessRunning(LAUNCHER_PROCESS, installFolder) && ClientRunning(installFolder) == null) TrySwapOutNow();
 		loginAutomationCts?.Cancel();
 		if (overlay != null && !overlay.IsDisposed) { overlay.Hide(); overlay.Dispose(); overlay = null; }
 	}

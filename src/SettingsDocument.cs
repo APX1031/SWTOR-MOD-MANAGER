@@ -434,7 +434,8 @@ sealed class SettingsDocument
 
 	// ---- the File Changer's own parse, for patching -------------------------------------------
 
-	// Line for line the PM branch's GUI.ParseSettings: same verbs, same first-wins, same flags.
+	// Line for line the PM branch's GUI.ParseSettings: same verbs, same first-wins, same flags. Only the numbers are different: there they are
+	// those of the last line for a file of the game, here those of the first one, whose file is used.
 	public Config BuildConfig(AppOptions options, ILogger logger, List<SettingsIssue> issues, Dictionary<int, SettingsIssueKind> flagged)
 	{
 		const string FILES_DIR = "files";
@@ -460,7 +461,7 @@ sealed class SettingsDocument
 					case "replace":
 						if (!config.changeList.ContainsKey(currentLine[1]))
 							config.changeList.Add(currentLine[1], System.IO.Path.Combine(FILES_DIR, currentLine[2]));
-						config.lineNumberByGamePath[currentLine[1]] = index + 1;
+						config.lineNumberByGamePath.TryAdd(currentLine[1], index + 1);
 						if (options.checkExtensions && !SettingsValidator.HasExtension(currentLine[1]))
 						{
 							flagged[index] = SettingsIssueKind.MissingExtension;
@@ -472,7 +473,7 @@ sealed class SettingsDocument
 						ulong hash = Convert.ToUInt32(parts[0], 16) | ((ulong)Convert.ToUInt32(parts[1], 16) << 32);
 						if (!config.hashChangeList.ContainsKey(hash))
 							config.hashChangeList.Add(hash, System.IO.Path.Combine(FILES_DIR, currentLine[2]));
-						config.lineNumberByHash[hash] = index + 1;
+						config.lineNumberByHash.TryAdd(hash, index + 1);
 						break;
 					case "replacenode":
 						if (!config.nodeChangeList.ContainsKey(currentLine[1]))
@@ -486,7 +487,7 @@ sealed class SettingsDocument
 						}
 						if (!config.wemChangeList.ContainsKey(wemId))
 							config.wemChangeList.Add(wemId, System.IO.Path.Combine(FILES_DIR, currentLine[2]));
-						config.lineNumberByWem[wemId] = index + 1;
+						config.lineNumberByWem.TryAdd(wemId, index + 1);
 						break;
 				}
 			}
@@ -1026,7 +1027,7 @@ sealed class SettingsDocument
 		return changed;
 	}
 
-	static string Plain(string raw) => raw.TrimStart(';').TrimStart();
+	public static string Plain(string raw) => raw.TrimStart(';').TrimStart();
 
 	static HashSet<string> PlainLines(ModEntry mod) => mod.Directives.Select(d => Plain(d.Raw)).ToHashSet();
 

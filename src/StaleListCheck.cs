@@ -20,7 +20,8 @@ namespace ModManager;
 // engine keeps those current after an update). data\stale_watch.json remembers the fingerprint the mod was
 // last checked against, plus the replacement file's size and time:
 //   - first time seen, or the mod's replacement file changed (rebuilt): remember the current original;
-//   - original changed but the mod didn't: STALE, warned until the user marks it checked.
+//   - original changed but the mod didn't: STALE, warned until the user marks it checked. Not when the mod's file is newer than the
+//     changed archive: it was rebuilt after the update, and the backup was still the old one at that time.
 // Art (textures, models, effects, sounds) is left out: a replaced model doesn't take anything else away.
 sealed class StaleListCheck
 {
@@ -51,6 +52,9 @@ sealed class StaleListCheck
 
 	// key -> reads the clean original's bytes; filled by Fingerprints for the targets it found
 	Dictionary<string, Func<byte[]>> sources = new(StringComparer.OrdinalIgnoreCase);
+	// key -> when its archive came into the game folder: the launcher writes that date, and the backup keeps it
+	Dictionary<string, DateTime> since = new(StringComparer.OrdinalIgnoreCase);
+	bool MadeSince(string key, string modFile) => since.TryGetValue(key, out var game) && File.Exists(modFile) && File.GetLastWriteTimeUtc(modFile) > game;
 
 	public string BasePath(string key) => Path.Combine(BaseDir, Sha(Encoding.UTF8.GetBytes(key)) + ".bin");
 
@@ -138,6 +142,7 @@ sealed class StaleListCheck
 		var w = Load();
 		var stale = new List<Stale>();
 		bool dirty = false;
+		var rebuilt = new List<string>();
 		foreach (var t in targets)
 		{
 			bool isNode = t.Key.StartsWith("node:");
@@ -145,8 +150,10 @@ sealed class StaleListCheck
 			string have = game.TryGetValue(t.Key, out var h) ? h : null;
 			string mod = ModStamp(t.ModFile);
 			if (have == null && !isNode && !game.ContainsKey("#archives")) continue;
-			if (!w.TryGetValue(t.Key, out var rec) || rec.Mod != mod)
+			bool newer = false;
+			if (!w.TryGetValue(t.Key, out var rec) || rec.Mod != mod || (newer = have != rec.Game && MadeSince(t.Key, t.ModFile)))
 			{
+				if (newer) rebuilt.Add(Path.GetFileName(t.ModFile));
 				// new, or the mod was rebuilt: assume it matches the game as it is now
 				if (have != null) { w[t.Key] = rec = new Watch { Game = have, Mod = mod }; KeepBase(t.Key, rec); dirty = true; }
 				continue;
@@ -156,6 +163,8 @@ sealed class StaleListCheck
 			if (have == rec.Game) continue;
 			stale.Add(new Stale { Key = t.Key, Target = t.Target, ModFile = t.ModFile, Line = t.Line, Gone = have == null });
 		}
+		if (rebuilt.Count > 0)
+			log.Log($"Stale list check: a game update has changed what {rebuilt.Count} mod file(s) replace, but they are newer than that and count as rebuilt since: {string.Join(", ", rebuilt.Take(5))}{(rebuilt.Count > 5 ? ", ..." : "")}");
 		if (dirty) Save(w);
 		return stale;
 	}
@@ -217,6 +226,7 @@ sealed class StaleListCheck
 	{
 		var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		sources = new(StringComparer.OrdinalIgnoreCase);
+		since = new(StringComparer.OrdinalIgnoreCase);
 		nodesRead = false;
 		if (!Directory.Exists(BackupDir)) return result;
 		var archives = Directory.GetFiles(BackupDir, "*.tor");
@@ -235,6 +245,7 @@ sealed class StaleListCheck
 						result[byHash[hash]] = e.Size + ":" + e.Crc.ToString("X8");
 						string archive = a; var entry = e;
 						sources[byHash[hash]] = () => ReadData(archive, entry);
+						since[byHash[hash]] = File.GetLastWriteTimeUtc(archive);
 					}
 				}
 				catch (Exception ex) { log.Warning("Stale list check: could not read " + Path.GetFileName(a) + ": " + ex.Message); }
@@ -253,6 +264,7 @@ sealed class StaleListCheck
 					{
 						result["node:" + name] = fp;
 						sources["node:" + name] = () => bytes;
+						since["node:" + name] = File.GetLastWriteTimeUtc(global);
 					}
 				nodesRead = true;
 			}
@@ -262,6 +274,16 @@ sealed class StaleListCheck
 	}
 
 	// ---- --swaptest ---------------------------------------------------------------------------------------
+
+	sealed class Recorder : ILogger   // for the test
+	{
+		public readonly List<string> Lines = new();
+		public void Log(object message, LogLevel level = LogLevel.Info) => Lines.Add(message + "");
+		public void Error(object message) => Lines.Add(message + "");
+		public void Warning(object message) => Lines.Add(message + "");
+		public void Debug(object message) { }
+		public void Flush() { }
+	}
 
 	public static string SelfTest()
 	{
@@ -367,6 +389,27 @@ sealed class StaleListCheck
 		Archive(GlobalArchive, (bkt, Bucket(("some.other.node", 9))));
 		var gone = c.Check(cfg);
 		Check("node removed from the game: flagged as gone", gone.Count == 1 && gone[0].Gone);
+
+		// The mods were rebuilt after an update, and patched in while the backups were still of the version before: the record has the old original.
+		var day = new DateTime(2026, 12, 23, 22, 0, 0, DateTimeKind.Utc);
+		void Dates(DateTime archives, DateTime made)
+		{
+			foreach (string a in Directory.GetFiles(backup)) File.SetLastWriteTimeUtc(a, archives);
+			foreach (string m in new[] { cfg.changeList[stb], cfg.nodeChangeList["itmAppearanceDatatable"] }) File.SetLastWriteTimeUtc(m, made);
+		}
+		var said = new Recorder();
+		c = new StaleListCheck(said) { BackupDir = backup, WatchPath = c.WatchPath, BaseDir = c.BaseDir };
+		Game(3, 3); Dates(day.AddDays(-9), day.AddHours(2));
+		c.Check(cfg);
+		Game(4, 4); Dates(day, day.AddHours(2));   // now the backups are renewed
+		stale = c.Check(cfg);
+		Check("rebuilt after the update, but recorded with an old backup: not flagged", stale.Count == 0, string.Join(",", stale.Select(s => s.Target)));
+		Check("...and the record has the new original", File.ReadAllBytes(c.BasePath("file:" + stb)).All(x => x == 4));
+		int Told() => said.Lines.Count(l => l.Contains("count as rebuilt since"));
+		c.Check(cfg);
+		Check("...and the console names both, once", Told() == 1 && said.Lines.Any(l => l.Contains("what 2 mod file(s) replace") && l.EndsWith("npc.stb, table.node")), string.Join(" | ", said.Lines));
+		Game(5, 5); Dates(day.AddDays(9), day.AddHours(2));
+		Check("the next update: both are older than it, both flagged", c.Check(cfg).Count == 2 && Told() == 1);
 
 		// read-only pass over the real backups: the fingerprints are found where the 8.0 fixes were made
 		if (Directory.Exists(AppPaths.BackupPath) && File.Exists(Path.Combine(AppPaths.BackupPath, GlobalArchive)))

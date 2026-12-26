@@ -455,7 +455,8 @@ sealed partial class MainForm : Form
 
 	// A change made from the UI: apply it in memory, write settings.txt, rebuild the view. Nothing: there was nothing to
 	// change. Failed: it could not be saved, the user has been told, and everything beside the file is as it was too.
-	EditResult Mutate(string description, Func<bool> change, bool recordUndo = true)
+	// Without a box only the console tells, unless settings.txt is only half there now.
+	EditResult Mutate(string description, Func<bool> change, bool recordUndo = true, bool box = true)
 	{
 		var snapshot = new List<string>(doc.Raw);
 		string brokenSnapshot = Broken.Serialize();
@@ -487,12 +488,12 @@ sealed partial class MainForm : Form
 			{
 				string text = ex.Message + (read ? " It has been reloaded - please try again." : " It can't be read right now - press Refresh, then try again.");
 				logger.Warning(text);
-				MessageBox.Show(this, text, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+				if (box) MessageBox.Show(this, text, Skin.Caption("settings.txt CHANGED"), MessageBoxButtons.OK, MessageBoxIcon.Information);
 			}
 			else
 			{
 				logger.Error("Could not update settings.txt: " + ex.Message);
-				MessageBox.Show(this, (ex is SettingsHalfWrittenException ? "" : "settings.txt was not changed.\n\n") + ex.Message, Skin.Caption("WRITE FAILED"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+				if (box || ex is SettingsHalfWrittenException) MessageBox.Show(this, (ex is SettingsHalfWrittenException ? "" : "settings.txt was not changed.\n\n") + ex.Message, Skin.Caption("WRITE FAILED"), MessageBoxButtons.OK, MessageBoxIcon.Error);
 			}
 			return EditResult.Failed;
 		}
@@ -635,7 +636,7 @@ sealed partial class MainForm : Form
 		var reasons = lines.GroupBy(Broken.Problem).Select(g => $"  {g.Count()} × {g.Key}");
 		if (MessageBox.Show(this,
 			    $"Move {lines.Count} problem line(s) from {mods} mod(s) into a category named BROKEN?\n\n{string.Join("\n", reasons)}\n\n" +
-			    "Each line goes back to exactly where it was as soon as it is fixed: its file appears in files\\, its game path gets an extension, or (for patch failures) a later patch applies it.\n\nCtrl+Z undoes the move.",
+			    "Each line goes back to exactly where it was as soon as it is fixed: its file appears in files\\ or can be read again, its game path gets an extension, or (for patch failures) a later patch applies it.\n\nCtrl+Z undoes the move.",
 			    Skin.Caption("MOVE TO BROKEN"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
 			return;
 		Mutate($"BROKEN: {lines.Count} problem line(s) from {mods} mod(s) parked in BROKEN", () =>
@@ -651,14 +652,14 @@ sealed partial class MainForm : Form
 
 	bool returningBroken;
 
-	// Called after every reload / files\ change / patch: anything fixed goes home on its own.
-	void ReturnFixedBroken(bool announceNone = false)
+	// Called after every reload / files\ change / patch, and before a patch: anything fixed goes home on its own. False: settings.txt could not be saved.
+	bool ReturnFixedBroken(bool announceNone = false, bool box = true)
 	{
-		if (returningBroken || isBusy) return;
+		if (returningBroken || isBusy) return true;
 		if (Broken.State.Groups.Count == 0 && doc.FindCategory(Broken.CategoryName) == null)
 		{
 			if (announceNone) logger.Log("BROKEN is empty.");
-			return;
+			return true;
 		}
 		returningBroken = true;
 		try
@@ -670,14 +671,16 @@ sealed partial class MainForm : Form
 				var before = new List<string>(doc.Raw);
 				returned = Broken.ReturnFixed(doc, messages);
 				return returned > 0 || !doc.Raw.SequenceEqual(before);   // also: an emptied BROKEN category is removed
-			});
-			if (result == EditResult.Failed) return;
+			}, box: box);
+			if (result == EditResult.Failed) return false;
 			Broken.Save();
 			foreach (string m in messages) logger.Log(m);
 			if (returned > 0) logger.Log($"BROKEN: {returned} fixed line(s) returned home, {Broken.Waiting} still waiting.");
-			else if (announceNone) logger.Log($"BROKEN: nothing fixed yet ({Broken.Waiting} line(s) waiting).");
+			else if (announceNone && Broken.Held.Count == 0) logger.Log($"BROKEN: nothing fixed yet ({Broken.Waiting} line(s) waiting).");
+			if (announceNone) foreach (string held in Broken.Held) logger.Log(held);
 		}
 		finally { returningBroken = false; }
+		return true;
 	}
 
 	// ---- tree -----------------------------------------------------------------------------------------

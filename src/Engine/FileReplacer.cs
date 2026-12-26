@@ -102,6 +102,8 @@ public partial class FileReplacer
 		return (multiple - (value % multiple)) % multiple;
 	}
 
+	HashSet<string> there;   // MOD MANAGER: the archives that the run has begun with
+
 	public ReplaceResult Replace(Config config)
 	{
 		ReplaceResult result = new();
@@ -116,6 +118,7 @@ public partial class FileReplacer
 		logger.Log("Create backups     : " + (config.createBackup ? "yes" : "no"));
 		logger.Log("Compression level  : " + DEFAULT_COMPRESSION_LEVEL);
 
+		there = config.torFiles.Where(File.Exists).ToHashSet();
 		ReplaceNodes(config, result);
 		HashSet<ulong> soundBankHashes = ReplaceWems(config, result);
 		ReplaceFiles(config, result);
@@ -549,6 +552,7 @@ public partial class FileReplacer
 	public void ReplaceFiles(Config config, ReplaceResult result = null)
 	{
 		ReplaceResult tally = result ?? new ReplaceResult();
+		config.leftOut = tally.leftOut;
 
 		// todo I don't like having 2 dictionaries and passing both to ApplyReplacements
 		Dictionary<ulong, string> replacementsByHash = new();
@@ -604,6 +608,7 @@ public partial class FileReplacer
 
 		logger.Log("Searching " + archiveCount + " archive(s) for " + totalRequested + " file(s)...");
 		Report(0, totalRequested);
+		DeleteUnfinishedBackups();
 
 		foreach (var archivePath in config.torFiles)
 		{
@@ -613,12 +618,15 @@ public partial class FileReplacer
 
 			if (!File.Exists(archivePath))
 			{
+				// MOD MANAGER: a launcher is writing it again. Going on without it would leave its mods out, in the cache too
+				if (there?.Contains(archivePath) == true) throw new ModManager.SwapManager.ArchiveChanged(archivePath);
 				logger.Warning(prefix + archiveName + " does not exist - skipping.");
 				continue;
 			}
 
 			logger.Log(prefix + "Scanning " + archiveName + " (" + FormatSize(new FileInfo(archivePath).Length) + ")...");
 
+			long[] asRead = ModManager.SwapManager.Stamp(archivePath);
 			Stopwatch scanTimer = Stopwatch.StartNew();
 			List<FileEntry> matches = FindMatchesInArchive(archivePath, replacementsByHash.Keys, out AppendState appendState);
 			scanTimer.Stop();
@@ -637,11 +645,15 @@ public partial class FileReplacer
 				string backupPath = Path.Combine("backup", archiveName);
 				bool stale = File.Exists(backupPath) && config.backupIsStale != null && config.backupIsStale(archivePath, Path.GetFullPath(backupPath));
 				if (stale) logger.Log("    backup is from an older game version - replacing it with the current clean archive");
-				if (!File.Exists(backupPath) || stale)
+				// MOD MANAGER: such a "backup" would put the mods back for good
+				if ((!File.Exists(backupPath) || stale) && config.holdsMods?.Invoke(archivePath) == true)
+					logger.Warning("    no backup of " + archiveName + ": it still holds the mods of an earlier patch");
+				else if (!File.Exists(backupPath) || stale)
 				{
 					logger.Log("    backing up " + archiveName + " (" + FormatSize(new FileInfo(archivePath).Length) + ") - this can take a while...");
 					Stopwatch backupTimer = Stopwatch.StartNew();
-					File.Copy(archivePath, backupPath, true);
+					// MOD MANAGER: under another name until it is complete. A copy that was cut off counted as "backup already exists".
+					SafeFile.Copy(archivePath, backupPath, backupPath + UNFINISHED_BACKUP, copied: () => StillAsRead(archivePath, asRead));
 					backupTimer.Stop();
 					logger.Log("    backup written in " + backupTimer.Elapsed.TotalSeconds.ToString("F1") + "s");
 				}
@@ -658,12 +670,14 @@ public partial class FileReplacer
 
 			// MOD MANAGER: lets swap mode keep a clean copy of the archive before its first write
 			config.beforeArchiveWrite?.Invoke(archivePath);
-			config.modifiedArchives.Add(archivePath);
+			if (SafeFile.Writable(archivePath)) logger.Warning("    " + archiveName + " was read-only - switched off, it has to be patched");
 			config.archiveHashes[archivePath] = matches.ConvertAll(m => m.hash);
 
 			logger.Log("    writing replacements...");
 			Stopwatch writeTimer = Stopwatch.StartNew();
-			ApplyReplacements(archivePath, matches, replacementsByHash, namesByHash, lineByHash, tally, config.highCompressionHashes, appendState, OnFileWritten);
+			ApplyReplacements(archivePath, matches, replacementsByHash, namesByHash, lineByHash, tally, config.highCompressionHashes, appendState, OnFileWritten, config.modifiedArchives, asRead, canTakeBack: config.beforeArchiveWrite != null);
+			// MOD MANAGER: at the end of the run a launcher can have repaired it already
+			if (ModManager.SwapManager.Stamp(archivePath) is long[] left) config.writtenAs[archivePath] = new[] { left[0], left[1], asRead[0] };
 			writeTimer.Stop();
 			logger.Log("    wrote " + matches.Count + " file(s) in " + writeTimer.Elapsed.TotalSeconds.ToString("F1") + "s");
 
@@ -695,6 +709,20 @@ public partial class FileReplacer
 				tally.erroredLines.Add(lineNumber);
 			logger.Warning("File " + namesByHash[hash] + " was not found in game archives" + lineSuffix);
 		}
+	}
+
+	internal const string UNFINISHED_BACKUP = ".tmp";
+
+	// MOD MANAGER: left behind when the mod manager was closed or the power went out during the copy
+	private static void DeleteUnfinishedBackups()
+	{
+		try
+		{
+			if (!Directory.Exists("backup")) return;
+			foreach (string file in Directory.GetFiles("backup", "*.tor" + UNFINISHED_BACKUP))
+				try { SafeFile.Delete(file, tries: 1); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // the folder can't be read: only a new backup needs it, and says so
 	}
 
 	public byte[] ExtractFile(Config config, string gamePath)
@@ -932,6 +960,7 @@ public partial class FileReplacer
 	// file-viewer tool) is common and usually lets go within seconds, so a sharing violation is
 	// retried for a while before giving up. Nothing has been written to the archive at this point.
 	private Func<string> stopCheck;
+	internal static Func<string, FileStream> OpenForTests = null;   // an archive on a disk that runs full
 
 	private FileStream OpenArchiveForWrite(string archivePath)
 	{
@@ -943,7 +972,7 @@ public partial class FileReplacer
 		{
 			try
 			{
-				return new FileStream(archivePath, FileMode.Open, FileAccess.Write, FileShare.Read);
+				return OpenForTests?.Invoke(archivePath) ?? new FileStream(archivePath, FileMode.Open, FileAccess.Write, FileShare.Read);
 			}
 			catch (IOException ex) when (ex.HResult is ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION)
 			{
@@ -972,9 +1001,17 @@ public partial class FileReplacer
 		}
 	}
 
-	private void ApplyReplacements(string archivePath, List<FileEntry> matches, Dictionary<ulong, string> replacementsByHash, Dictionary<ulong, string> namesByHash, Dictionary<ulong, int> lineByHash, ReplaceResult tally, HashSet<ulong> highCompressionHashes, AppendState appendState, Action onFileWritten = null)
+	// MOD MANAGER: a launcher can have replaced it meanwhile. Then its table of files is another one, and a copy of it can be half of it
+	private static void StillAsRead(string archivePath, long[] asRead)
+	{
+		if (!ModManager.SwapManager.StillAs(asRead, ModManager.SwapManager.Stamp(archivePath))) throw new ModManager.SwapManager.ArchiveChanged(archivePath);
+	}
+
+	private void ApplyReplacements(string archivePath, List<FileEntry> matches, Dictionary<ulong, string> replacementsByHash, Dictionary<ulong, string> namesByHash, Dictionary<ulong, int> lineByHash, ReplaceResult tally, HashSet<ulong> highCompressionHashes, AppendState appendState, Action onFileWritten, HashSet<string> modified, long[] asRead, bool canTakeBack)
 	{
 		using FileStream output = OpenArchiveForWrite(archivePath);
+		StillAsRead(archivePath, asRead);   // MOD MANAGER: whoever had it open until now can have been a launcher
+		modified.Add(archivePath);   // not before: one that stays in use has not been changed
 		using BinaryWriter bw = new(output);
 
 		// compression dominates the run and is pure CPU, so a chunk is prepared in
@@ -1003,8 +1040,12 @@ public partial class FileReplacer
 				{
 					logger.Warning("      " + (file?.error ?? "replacement could not be prepared") + lineSuffix);
 					tally.missingReplacementFiles++;
+					tally.leftOut.Add(matches[start + i].hash);
 					if (lineNumber > 0)
+					{
 						tally.erroredLines.Add(lineNumber);
+						tally.leftOutLines.Add(lineNumber);
+					}
 					onFileWritten?.Invoke();
 					continue;
 				}
@@ -1033,11 +1074,17 @@ public partial class FileReplacer
 							break;
 					}
 				}
-				catch (Exception exception)
+				// MOD MANAGER: not when the disk is full and there is a clean copy of each archive. Then the patch stops and is taken back:
+				// FAST SWAP would keep these archives without the rest of the mods, and bring them at every PLAY.
+				catch (Exception exception) when (!canTakeBack || !SafeFile.DiskFull(exception))
 				{
 					tally.failed++;
+					tally.leftOut.Add(file.hash);
 					if (lineNumber > 0)
+					{
 						tally.erroredLines.Add(lineNumber);
+						tally.leftOutLines.Add(lineNumber);
+					}
 					logger.Error("      failed to write " + file.displayName + ": " + exception.Message + lineSuffix);
 				}
 
@@ -1152,8 +1199,11 @@ public partial class FileReplacer
 			logger.Log("[" + index + "/" + backups.Length + "] Restoring " + fileName
 				+ " (" + FormatSize(new FileInfo(path).Length) + ")...");
 
+			SafeFile.Writable(targetPath);
 			File.Copy(path, targetPath, true);
-			File.Delete(path);
+			// the copy of a read-only backup is read-only too: the launcher couldn't update the archive. The backup itself was protected by somebody
+			if (SafeFile.Writable(targetPath)) logger.Warning("    this backup is read-only, so it stays in backup\\ too");
+			else SafeFile.Delete(path);
 
 			logger.Log("    restored to " + targetPath);
 			Report(index, backups.Length);

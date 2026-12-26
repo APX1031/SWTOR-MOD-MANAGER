@@ -1,19 +1,62 @@
-# SWTOR Mod Manager 1.0.12
+# SWTOR Mod Manager 1.0.13
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.12
+## What's new in 1.0.13
+
+This version makes **Fast swap** more reliable. Before, mods could go missing or the wrong game files could stay in
+the game folder if something got in the way, like a second launcher, a file in use, a full drive or a crash.
+
+- **Fix: mods could go missing if you opened another launcher while your mods were being applied.** It repaired the
+  game files that were already done, and those mods stayed away until you cleared the cache. Now the mod manager
+  notices, puts the original game files back and applies your mods again once PLAY is ready.
+- **Fix: a mod could go missing if its file was in use.** If another program, like an image editor or an antivirus,
+  had a mod's file open while your mods were being applied, that mod stayed away from then on. Now the mod manager
+  tells you which files were left out, and adds them the next time you play. This is for models and textures. A
+  sound or node file that's in use still stops patching with an error.
+- **Fix: closing the launcher without playing left your mods in the game folder.** The next launcher had to repair
+  the files, and your mods weren't applied by themselves. Now the original game files go back about ten seconds after
+  you close the launcher, and your mods are applied the next time as usual. On Steam this needs Fast swap's cache.
+- **Fix: if a game file was in use, you could end up with some files modded and others not.** Now the mod manager
+  waits for the file. If it stays in use, all original game files go back, and the console names the program that's
+  using it if Windows can tell. Without the cache, the launcher has to repair them, and the mod manager tells you when
+  to restart it. On Steam, let Steam verify the game files instead.
+- **Fix: a crash or a power cut while the cache was being built could leave a broken game file behind.** The next
+  time you started the mod manager, it could put a half-finished copy over a good file.
+- **Fix: Fast swap never worked with less than 110 GB of free space,** even if your mods needed far less. Now the mod
+  manager finds out how much they need the first time you play. If there's enough space, it builds the cache the next
+  time. For that, leave **Create a backup before patching** on, above all on Steam. If it's off now, let Steam verify
+  the game files once before you turn it on. Fast swap could also stay off with "not enough free space" after
+  something went wrong once. That's fixed too.
+- **Fix: if the drive ran full while your mods were being applied, the ones that didn't fit stayed away from then
+  on.** Now all original game files go back, and the next time your mods are applied without the cache.
+- **Fix: modded files could stay in the game folder after Tools ▾ → Fast swap: full launcher check next time.** The
+  launcher doesn't repair all of them, and on Steam it repairs none. Now the mod manager puts those back itself. On
+  Steam, use Steam's own check instead: **Properties → Installed Files → Verify integrity of game files**.
+- **Fix: modded files could be mistaken for the original ones** after you had played with **Fast swap** and **Create a
+  backup before patching** both off. A mod you turned off later could then stay in the game without a word. Now the mod
+  manager says **not cached**, and the console tells you how to get the original files back.
+- **"Mods older than the game" finds more.** After a game update, some old backups weren't replaced, so the mod
+  manager couldn't see that a mod was outdated. That's why it may show you mods now that it didn't mention before.
+  This is for the standalone launcher only.
+- **BROKEN is smarter.** A line whose file was only in use goes back by itself once the file is free. Lines go back to
+  their old place more often. And a line that failed, or whose file was in use, stays in BROKEN as long as it would
+  replace another mod you've turned on since.
+- **Is a mod still missing after this update?** Choose **Tools ▾ → Fast swap: clear cache** once. The mod manager
+  can't tell if an older version left something out.
+
+## Also in 1.0.12
 
 - **Fix: big textures in mods had stripes in DirectX 12** (the arrow next to PLAY in the launcher). A texture file
   holds the same picture in several sizes. If the file is over 12 MB, as many 4096 x 4096 textures are, the game
   skips the largest size. The normal version of the game then shows the texture at half size, and DirectX 12 draws
   stripes. Now the mod manager leaves that size out when it applies your mods, so both versions show the texture
   properly. In the normal version it looks practically the same as before, and your own mod files stay as they are.
-- **The first time after this update, it can take longer until your mods are in.** If your mods have textures that
-  big, Fast swap rebuilds the game files they're in. It does this only once, then it's back to under a second. Before
-  you click PLAY, wait until the mod manager says **Files patched** or **Mods swapped in**. Otherwise the game may
-  start without your mods.
+- **If your old version was 1.0.11 or older, it can take longer the first time until your mods are in.** If your mods
+  have textures that big, Fast swap rebuilds the game files they're in. It does this only once, then it's back to
+  under a second. Before you click PLAY, wait until the mod manager says **Files patched** or **Mods swapped in**.
+  Otherwise the game may start without your mods.
 - **Fix: two mods with the same name could still mix up which lines were on** if they had lines in common. It took
   a rare order of clicks, for example switching one line back on by hand in a mod that's off, then turning the other
   mod off and on.
@@ -130,8 +173,9 @@ program, like a text editor, an antivirus or a sync tool, was using the file rig
 - **Fixed: the game crashing on the first loading screen after clicking PLAY during patching.** If the game is
   started while patching is still running, patching now stops safely instead of changing files the game is
   loading. Close the game, patch again, and wait for **FILES PATCHED** before clicking PLAY.
-- **If your game already crashes on the first loading screen:** close the game, choose **Tools ▾ → Fast swap: full
-  launcher check next time**, and open the launcher so it repairs your files. Then patch again.
+- **If your game already crashes on the first loading screen:** close the game and the launcher. Choose **Tools ▾ →
+  Check game archives**, then **Tools ▾ → Fast swap: clear cache**, and open the launcher so it repairs your files. On
+  Steam, let Steam verify the game files instead. Then patch again.
 
 SWTOR Mod Manager is a simple way to install, organise and apply File Changer–style mods for Star Wars: The Old
 Republic.

@@ -21,7 +21,8 @@ namespace ModManager;
 //   - an archive the last patch wrote to, whose size and timestamp are still what the patch left
 //     (data\modded_live.json); the launcher repairing it changes both, and it drops out;
 //   - an archive whose size differs from the launcher's signed file list (catches older tools; mods
-//     written in place keep the size and can't be seen this way).
+//     written in place keep the size and can't be seen this way);
+//   - an archive that FAST SWAP had to leave modded, because its clean copy was gone.
 // Archives FAST SWAP has modded in are left to FAST SWAP. An archive with a .solidpartial is the
 // launcher's own unfinished update, and is left to the launcher.
 //
@@ -48,6 +49,7 @@ sealed class UpdateGuard
 		public string Why = "";
 		public string Backup;          // a current clean copy, or null
 		public long Size;
+		public long[] Found;           // size and date when it was found
 		public string Name => System.IO.Path.GetFileName(Path);
 	}
 
@@ -85,13 +87,13 @@ sealed class UpdateGuard
 		catch (Exception ex) { log.Warning("Update guard: could not save " + Path.GetFileName(JournalPath) + ": " + ex.Message); }
 	}
 
-	// After a patch run (finished or not): remember what it left in every archive it wrote to.
-	public void RecordPatched(IEnumerable<string> archivePaths)
+	// After a patch run (finished or not): remember what it left in every archive it wrote to. (left: how it did. Without it, as they are now)
+	public void RecordPatched(IEnumerable<string> archivePaths, Func<string, long[]> left = null)
 	{
 		var j = LoadJournal();
 		foreach (string p in archivePaths)
 		{
-			var s = Stamp(p);
+			var s = (left ?? Stamp)(p);
 			if (s != null) j[Rel(p)] = s;
 		}
 		SaveJournal(j);
@@ -153,6 +155,9 @@ sealed class UpdateGuard
 				why[rel] = $"size differs from the game's file list ({fi.Length:N0} vs {want:N0} bytes)";
 		}
 
+		var left = swap?.LeftModded() ?? new();   // the launcher only repairs those whose size is wrong, and on Steam none
+		foreach (string rel in left.Keys) why.TryAdd(rel, "left modded by FAST SWAP");
+
 		foreach (var (rel, reason) in why.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
 		{
 			string live = Live(rel);
@@ -164,15 +169,17 @@ sealed class UpdateGuard
 				Rel = rel,
 				Path = live,
 				Why = reason,
-				Backup = BackupIsCurrent(backup, rel, sizes) ? backup : null,
+				Backup = BackupIsCurrent(backup, rel, sizes) && (left.GetValueOrDefault(rel) ?? new FileInfo(backup).Length) == new FileInfo(backup).Length ? backup : null,   // (Steam: one of another version isn't put back when that is known)
 				Size = new FileInfo(live).Length,
+				Found = Stamp(live),
 			});
 		}
 		return findings;
 	}
 
 	// Copies the current clean backup over each modded archive that has one. Returns how many were put back.
-	public int RestoreClean(IEnumerable<Finding> findings, IProgress<(int done, int total)> progress = null)
+	// (launcherOpen: one that is opened meanwhile repairs the rest itself. It would read or replace the same files at the same time)
+	public int RestoreClean(IEnumerable<Finding> findings, IProgress<(int done, int total)> progress = null, Func<bool> launcherOpen = null)
 	{
 		var list = findings.Where(f => f.Backup != null).ToList();
 		var j = LoadJournal();
@@ -181,11 +188,22 @@ sealed class UpdateGuard
 		{
 			var f = list[k];
 			string tmp = f.Path + ".mmclean.tmp";
+			if (launcherOpen?.Invoke() == true) break;
 			try
 			{
 				var holders = FileLocks.WhoHas(f.Path);
 				if (holders.Count > 0) { log.Error($"Update guard: {f.Name} is open in {string.Join(", ", holders)} - not changed."); continue; }
-				File.Copy(f.Backup, tmp, overwrite: true);
+				SafeFile.Delete(tmp);
+				File.Copy(f.Backup, tmp);
+				SafeFile.Writable(tmp);   // a read-only backup would hand that on: it couldn't be deleted, and the launcher couldn't update the archive
+				if (launcherOpen?.Invoke() == true) { SafeFile.Delete(tmp); break; }
+				if (!SwapManager.SameStamp(Stamp(f.Path), f.Found))
+				{
+					SafeFile.Delete(tmp);
+					log.Warning($"Update guard: {f.Name} has been changed by another program meanwhile - left as it is.");
+					continue;
+				}
+				SafeFile.Writable(f.Path);   // write-protected since the patch: it couldn't be replaced, and OPEN LAUNCHER would refuse every time
 				File.Move(tmp, f.Path, overwrite: true);
 				j.Remove(f.Rel);
 				n++;
@@ -194,7 +212,7 @@ sealed class UpdateGuard
 			catch (Exception ex)
 			{
 				log.Error($"Update guard: could not put back a clean {f.Name}: {ex.Message}");
-				try { File.Delete(tmp); } catch { }
+				try { SafeFile.Delete(tmp); } catch { }
 			}
 			progress?.Report((k + 1, list.Count));
 		}
@@ -284,10 +302,57 @@ sealed class UpdateGuard
 		File.SetLastWriteTimeUtc(A("d.tor"), DateTime.UtcNow.AddMinutes(5));
 		Check("repaired archive is no longer flagged", g.Check().Count == 0);
 
+		// it has repaired one of two before the patch was through: only the other one is modded
+		long[] was = Stamp(A("a.tor"));
+		File.WriteAllBytes(A("a.tor"), Bytes(100, 9));
+		File.SetLastWriteTimeUtc(A("a.tor"), DateTime.UtcNow.AddMinutes(6));
+		g.RecordPatched(new[] { A("a.tor"), A("d.tor") }, p => p == A("a.tor") ? was : Stamp(p));
+		names = string.Join(",", g.Check().Select(f => f.Name));
+		Check("an archive that was repaired during the patch doesn't count as modded", names == "d.tor", names);
+		File.SetLastWriteTimeUtc(A("d.tor"), DateTime.UtcNow.AddMinutes(7));
+
 		// stale backup: the live archive is the current clean version and nothing patched it since
 		File.WriteAllBytes(A("b.tor"), Bytes(100, 9));
 		Check("older-version backup is replaced at the next patch", g.BackupIsStale(A("b.tor"), Path.Combine(backup, "b.tor")));
 		Check("current backup is kept", !g.BackupIsStale(A("a.tor"), Path.Combine(backup, "a.tor")));
+
+		// a launcher is opened, or another program changes an archive, while the clean copies are being put back
+		foreach (string n in new[] { "a.tor", "b.tor", "d.tor" })
+		{
+			File.WriteAllBytes(A(n), Bytes(100, 1));
+			File.WriteAllBytes(Path.Combine(backup, n), Bytes(100, 9));
+		}
+		g.RecordPatched(new[] { A("a.tor"), A("b.tor"), A("d.tor") });
+		string Now() => string.Join(",", new[] { "a.tor", "b.tor", "d.tor" }.Select(n => File.ReadAllBytes(A(n))[0])) + (Directory.GetFiles(assets, "*.tmp").Length > 0 ? " and a .tmp" : "");
+		int asked = 0;
+		restored = g.RestoreClean(g.Check(), null, () => ++asked > 2);   // it asks twice for each archive
+		Check("a launcher is opened after the first archive: the rest is left to it, nothing more is copied", restored == 1 && Now() == "9,1,1" && asked == 3, Now() + ", asked " + asked);
+		names = string.Join(",", g.Check().Select(f => f.Name));
+		Check("...and those are still known as modded", names == "b.tor,d.tor", names);
+		asked = 0;
+		restored = g.RestoreClean(g.Check(), null, () => ++asked > 1);
+		Check("it is opened during the copying: that copy isn't put in any more", restored == 0 && Now() == "9,1,1", Now());
+		asked = 0;
+		restored = g.RestoreClean(g.Check(), null, () => { if (++asked == 2) File.WriteAllBytes(A("b.tor"), Bytes(100, 7)); return false; });
+		Check("an archive that has changed since the check is left as it is, the others are put back", restored == 1 && Now() == "9,7,9", Now());
+
+		// the same with read-only backups: the copy of one is read-only too
+		foreach (string n in new[] { "a.tor", "b.tor", "d.tor" }) { File.WriteAllBytes(A(n), Bytes(100, 1)); new FileInfo(Path.Combine(backup, n)).IsReadOnly = true; }
+		g.RecordPatched(new[] { A("a.tor"), A("b.tor"), A("d.tor") });
+		asked = 0;
+		g.RestoreClean(g.Check(), null, () => ++asked > 1);
+		Check("read-only backups, a launcher is opened during the copying: nothing is left behind", Now() == "1,1,1", Now());
+		File.WriteAllBytes(A("b.tor") + ".mmclean.tmp", Bytes(10, 5)); new FileInfo(A("b.tor") + ".mmclean.tmp").IsReadOnly = true;   // left by the version before
+		asked = 0;
+		restored = g.RestoreClean(g.Check(), null, () => { if (++asked == 2) File.WriteAllBytes(A("a.tor"), Bytes(100, 7)); return false; });
+		Check("...nor when an archive has changed, and an old copy that lies there doesn't stop the others", restored == 2 && Now() == "7,9,9", Now());
+		Check("the archives in the game folder aren't read-only then", !new FileInfo(A("b.tor")).IsReadOnly && !new FileInfo(A("d.tor")).IsReadOnly);
+		foreach (string n in new[] { "a.tor", "b.tor" }) File.WriteAllBytes(A(n), Bytes(100, 1));
+		new FileInfo(A("a.tor")).IsReadOnly = true;
+		g.RecordPatched(new[] { A("a.tor"), A("b.tor") });
+		restored = g.RestoreClean(g.Check());
+		Check("an archive that was made read-only after the patch is put back too", restored == 2 && Now() == "9,9,9" && !new FileInfo(A("a.tor")).IsReadOnly, Now());
+		foreach (string n in new[] { "a.tor", "b.tor", "d.tor" }) new FileInfo(Path.Combine(backup, n)).IsReadOnly = false;
 
 		try { Directory.Delete(root, true); } catch { }
 		log.Insert(0, $"=== UPDATE GUARD: {pass} passed, {fail} failed{Environment.NewLine}");

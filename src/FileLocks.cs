@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace ModManager;
 
@@ -39,6 +40,19 @@ static class FileLocks
 	static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] info, ref uint rebootReasons);
 
 	const int ERROR_MORE_DATA = 234;
+
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string name, uint access, FileShare share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+
+	// Where a file or a folder really is, when a folder on the way to it is a link. null when Windows can't tell.
+	public static string RealPath(string path)
+	{
+		using var file = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0x02000000 /* folders too */, IntPtr.Zero);
+		if (file.IsInvalid) return null;
+		var name = new StringBuilder(1024);
+		uint length = GetFinalPathNameByHandle(file, name, (uint)name.Capacity, 0);
+		return length > 0 && length < name.Capacity ? name.ToString() : null;
+	}
 
 	// "SWTOR (swtor.exe, PID 1234)" for every process holding one of the files; empty if none found or unknown.
 	public static List<string> WhoHas(params string[] paths)

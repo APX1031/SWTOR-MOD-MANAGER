@@ -15,8 +15,8 @@ namespace ModManager;
 //   replace /resources/gfx/icons/... red_barrier.dds
 //
 // data\broken_lines.json remembers where each line was (category, mod, and the line it sat
-// under). Once a line is fixed (its file shows up in files\, its path gets an extension, or a
-// later patch applies it) it goes back to exactly that spot.
+// under). Once a line is fixed (its file shows up in files\ or can be read again, its path gets
+// an extension, or a later patch applies it) it goes back to exactly that spot.
 
 sealed class BrokenLine
 {
@@ -25,6 +25,9 @@ sealed class BrokenLine
 	public int Order { get; set; }
 	public string Reason { get; set; } = "";
 	public DateTime MovedAt { get; set; }
+	public string Below { get; set; }            // and the nearest one below it in its mod
+	public List<string> Rivals { get; set; }     // the other lines for the same file of the game that were on then, and their mods (null: not known, an older version parked it)
+	public List<string> Behind { get; set; }     // those of them that stood behind it: the first line for a file of the game is used
 }
 
 sealed class BrokenGroup
@@ -43,12 +46,13 @@ sealed class BrokenState
 	public List<BrokenGroup> Groups { get; set; } = new();
 	public DateTime LastPatch { get; set; }
 	public List<string> LastPatchErrors { get; set; } = new();
+	public List<string> Unread { get; set; } = new();     // failed as well, but only because the file could not be read (in use, for example)
 }
 
 static class Broken
 {
 	public const string CategoryName = "BROKEN";
-	public const string FailedInPatch = "failed in last patch";
+	public const string FailedInPatch = "failed in last patch", Unreadable = "file can't be read";
 	static readonly Regex Tag = new(@"^\[BROKEN (\d+)\]\s*", RegexOptions.Compiled);
 	static string FilePath => AppPaths.Data("broken_lines.json");
 
@@ -82,17 +86,44 @@ static class Broken
 		if (l.File.Length == 0) return "no replacement file";
 		if (l.FileMissing) return "missing file";
 		if (l.Issue == SettingsIssueKind.MissingExtension) return "no extension";
-		if (State.LastPatchErrors.Contains(l.Raw.Trim())) return FailedInPatch;
+		if (Failed(l)) return FailedInPatch;
+		if (State.Unread.Contains(l.Raw.Trim()) && !CanBeRead(l)) return Unreadable;
 		return null;
 	}
 
-	static bool StillBroken(SLine l, BrokenLine e)
+	static bool Failed(SLine l) => State.LastPatchErrors.Contains(l.Raw.Trim());
+
+	// (a sound can also be replaced by another one of the game, that line has no file)
+	static bool CanBeRead(SLine l) => Path.Combine(AppPaths.FilesPath, l.File) is var file && (!File.Exists(file) || SafeFile.CanBeRead(file));
+
+	// failed: the files of the game that the last patch couldn't replace. It only tries the first line for each, so it can have been another one
+	static bool StillBroken(SLine l, BrokenLine e, HashSet<string> failed)
 	{
-		if (l.File.Length == 0 || l.FileMissing || l.Issue == SettingsIssueKind.MissingExtension) return true;
-		// a line parked for failing a patch is only cleared by a later patch that applies it
-		if (e.Reason == FailedInPatch && State.LastPatch <= e.MovedAt) return true;
-		return State.LastPatchErrors.Contains(l.Raw.Trim());
+		if (l.File.Length == 0 || l.FileMissing || l.Issue == SettingsIssueKind.MissingExtension || Failed(l)) return true;
+		if (e.Reason is not (FailedInPatch or Unreadable)) return false;
+		if (failed.Contains(SettingsDocument.TargetKey(l))) return true;
+		// a line parked for failing a patch is only cleared by a later patch, one whose file couldn't be read as soon as it can be
+		return e.Reason == FailedInPatch ? State.LastPatch <= e.MovedAt : !CanBeRead(l);
 	}
+
+	// A line that failed is fine again, but an earlier one is used for the same file of the game. If that is another mod, and it was switched
+	// on in the meantime, back home this one must not push it out. The other lines of its own mod don't count: when this was the only one
+	// that was on, one click on the mod switches them on, and the program does it by itself when the mod is locked
+	static ModEntry InTheWay(SettingsDocument doc, BrokenGroup g, SLine l, BrokenLine e)
+	{
+		if (l.ShadowedBy < 0 || e.Reason is not (FailedInPatch or Unreadable) || e.Rivals == null) return null;
+		var other = doc.Lines[l.ShadowedBy];
+		if (other.Raw.Trim() == l.Raw.Trim() || e.Rivals.Intersect(NamesOf(other)).Any() || IsHome(doc, g, other.Mod)) return null;
+		return Problem(other) is null or Unreadable && ComesBefore(doc, g, e, other) ? other.Mod : null;   // (without its file it isn't in the game either)
+	}
+
+	// a line and its mod: one of the two is still the same when the user renames the mod or gives the line another file. (A parked one still
+	// counts as its mod. Lines without a title only belong together in one category)
+	static string[] NamesOf(SLine l) => new[] { l.Raw.Trim(), l.Mod.Untitled ? "# " + l.Mod.Category.Key : "#" + Tag.Replace(l.Mod.Title, "") };
+	static List<string> NamesOf(IEnumerable<SLine> some) => some.SelectMany(NamesOf).Distinct().ToList();
+
+	// what only waits for another mod to be switched off, in words
+	public static readonly List<string> Held = new();
 
 	public static List<SLine> Candidates(SettingsDocument doc) =>
 		doc.Lines.Where(l => l.Active && l.Mod != null && !l.Mod.Category.Implicit && l.Mod.Category.Key != CategoryName && Problem(l) != null).ToList();
@@ -109,6 +140,7 @@ static class Broken
 		var moved = new HashSet<int>(lines.Select(l => l.Index));
 		var groups = new List<BrokenGroup>();
 		var now = DateTime.Now;
+		var rivals = doc.Lines.Where(l => l.Active).ToLookup(SettingsDocument.TargetKey);
 
 		foreach (var grp in lines.GroupBy(l => l.Mod))
 		{
@@ -123,12 +155,34 @@ static class Broken
 				GroupTitle = m.Untitled ? SettingsDocument.CleanTitle(m.DisplayTitle.Replace("·", "-")) : m.Title,
 			};
 			int order = 0;
+			string next = null;
+			var below = new Dictionary<int, string>();
+			for (int i = Math.Min(m.End, doc.Raw.Count) - 1; i >= m.Start; i--)
+				if (moved.Contains(i)) below[i] = next;
+				else if (doc.Raw[i].Trim().Length > 0) next = doc.Raw[i];
 			foreach (var l in grp)
 			{
 				string anchor = null;
 				for (int i = l.Index - 1; i >= cat.HeaderIndex; i--)
 					if (!moved.Contains(i) && doc.Raw[i].Trim().Length > 0) { anchor = doc.Raw[i]; break; }
-				g.Lines.Add(new BrokenLine { Raw = l.Raw, Anchor = anchor, Order = order++, Reason = Problem(l), MovedAt = now });
+				var others = rivals[SettingsDocument.TargetKey(l)].Where(r => r.Raw.Trim() != l.Raw.Trim()).ToList();
+				// one that is parked already stands at the end of the list. Its own note says whether it was in front of this one before,
+				// and when this one wasn't on then, the place counts that it would go back to now
+				bool IsBehind(SLine r)
+				{
+					if (r.Mod.Category.Key != CategoryName) return r.Index > l.Index;
+					var (home, e) = State.Groups.SelectMany(x => x.Lines, (x, y) => (x, y)).FirstOrDefault(p => p.y.Raw == r.Raw);
+					if (e == null) return true;
+					string line = NamesOf(l)[0], mod = NamesOf(l)[1];
+					string known = e.Rivals?.Contains(line) == true ? line : e.Rivals?.Contains(mod) == true && home.ModTitle != l.Mod.Title ? mod : null;
+					return known != null ? e.Behind?.Contains(known) != true : !ComesBefore(doc, home, e, l);
+				}
+				var behind = others.ToLookup(IsBehind);   // (the same line can stand in the list twice, on both sides: the one in front counts)
+				g.Lines.Add(new BrokenLine
+				{
+					Raw = l.Raw, Anchor = anchor, Order = order++, Reason = Problem(l) ?? Unreadable, MovedAt = now,
+					Below = below[l.Index], Rivals = NamesOf(others), Behind = NamesOf(behind[true]).Except(behind[false].Select(r => r.Raw.Trim())).ToList(),
+				});
 			}
 			groups.Add(g);
 		}
@@ -147,6 +201,7 @@ static class Broken
 	// Puts every fixed line back where it came from. Returns how many went back; messages say where to.
 	public static int ReturnFixed(SettingsDocument doc, List<string> messages)
 	{
+		Held.Clear();
 		var cat = doc.FindCategory(CategoryName);
 		if (cat == null)
 		{
@@ -156,6 +211,8 @@ static class Broken
 			return 0;
 		}
 
+		var errors = State.LastPatchErrors.ToHashSet();
+		var failed = doc.Lines.Where(l => l.Active && errors.Contains(l.Raw.Trim())).Select(SettingsDocument.TargetKey).ToHashSet();
 		var work = new List<(BrokenGroup g, List<BrokenLine> lines)>();
 		foreach (var m in cat.Mods)
 		{
@@ -182,27 +239,33 @@ static class Broken
 				entries.RemoveAt(0);
 			}
 			foreach (var e in entries) g.Lines.Remove(e);   // deleted from BROKEN by hand
-			foreach (var (l, e) in pairs) e.Raw = l.Raw;
+			foreach (var (l, e) in pairs.Where(p => p.e.Raw != p.l.Raw)) (e.Raw, e.Rivals, e.Behind) = (l.Raw, null, null);   // the user's own correction goes home
 
-			var fixedLines = pairs.Where(p => !StillBroken(p.l, p.e)).Select(p => p.e).OrderBy(e => e.Order).ToList();
+			var fixedLines = pairs.Where(p => !StillBroken(p.l, p.e, failed)).Select(p => p.e).OrderBy(e => e.Order).ToList();
 			if (fixedLines.Count > 0) work.Add((g, fixedLines));
 		}
 
 		int returned = 0;
-		foreach (var (g, fixedLines) in work)
+		foreach (var (g, fine) in work)
 		{
-			// out of BROKEN (one reparse per group)
+			// out of BROKEN (one reparse per group). Only now it shows whether another mod is in the way: the groups before this one are home
 			var bm = FindGroupMod(doc, g.Id);
-			if (bm != null)
+			if (bm == null) continue;
+			var fixedLines = new List<BrokenLine>();
+			var drop = new HashSet<int>();
+			var inTheWay = new HashSet<ModEntry>();
+			foreach (var e in fine)
 			{
-				var drop = new HashSet<int>();
-				foreach (var e in fixedLines)
-				{
-					var l = bm.Directives.FirstOrDefault(d => d.Raw == e.Raw && !drop.Contains(d.Index));
-					if (l != null) drop.Add(l.Index);
-				}
-				doc.ChangeLines(drop, []);
+				var l = bm.Directives.FirstOrDefault(d => d.Raw == e.Raw && !drop.Contains(d.Index));
+				if (l == null) continue;
+				if (InTheWay(doc, g, l, e) is { } other) { inTheWay.Add(other); continue; }
+				drop.Add(l.Index);
+				fixedLines.Add(e);
 			}
+			foreach (var other in inTheWay)
+				Held.Add($"BROKEN: \"{g.ModTitle ?? g.GroupTitle}\" is fixed, but \"{other.DisplayTitle}\" was switched on in the meantime and replaces the same file. It returns once that one is off.");
+			if (fixedLines.Count == 0) continue;
+			doc.ChangeLines(drop, []);
 			var left = FindGroupMod(doc, g.Id);
 			if (left != null && left.Directives.Count == 0) doc.RemoveMod(left);
 
@@ -219,47 +282,97 @@ static class Broken
 		return returned;
 	}
 
+	static ModCategory HomeCategory(SettingsDocument doc, BrokenGroup g) =>
+		doc.FindCategory(g.CatKey)
+		?? doc.Categories.FirstOrDefault(c => !c.Implicit && string.Equals(c.Name, g.CatName, StringComparison.OrdinalIgnoreCase));
+
+	static ModEntry HomeMod(SettingsDocument doc, BrokenGroup g)
+	{
+		if (g.ModTitle == null) return null;
+		// the mod may have been moved to another category since
+		return HomeCategory(doc, g)?.Mods.FirstOrDefault(m => m.Title == g.ModTitle)
+		       ?? doc.AllMods.FirstOrDefault(m => m.Title == g.ModTitle && m.Category.Key != CategoryName);
+	}
+
+	// (several mods can have the same title. Without a title it can only be the lines above the first title of the category)
+	static bool IsHome(SettingsDocument doc, BrokenGroup g, ModEntry mod) =>
+		mod == HomeMod(doc, g) || mod?.Category == HomeCategory(doc, g) && (mod.Untitled ? g.ModTitle == null : mod.Title == g.ModTitle);
+
+	// the place of a line in the list as it is now (-1: its neighbours are gone, and it has no mod)
+	static int Place(SettingsDocument doc, ModEntry mod, ModCategory cat, BrokenLine e)
+	{
+		int lo = Math.Max(0, mod?.Start ?? cat.HeaderIndex), hi = mod?.End ?? cat.End;
+		// (lines without a title end where the first mod with one begins)
+		int end = mod == null ? cat.Mods.FirstOrDefault(m => !m.Untitled)?.Start ?? hi : hi;
+		int Find(string text, int to)
+		{
+			if (text == null) return -1;
+			int at = doc.Raw.FindIndex(lo, to - lo, r => r == text);
+			return at >= 0 ? at : doc.Raw.FindIndex(lo, end - lo, r => SettingsDocument.Plain(r) == SettingsDocument.Plain(text));   // switched on or off since
+		}
+		int above = Find(e.Anchor, hi), below = above < 0 ? Find(e.Below, end) : -1;
+		int at = above >= 0 ? above + 1 : below >= 0 ? below : mod?.End ?? -1;
+		// two lines of a mod for the same file of the game keep their order
+		foreach (string rival in e.Rivals ?? new())
+			if (!rival.StartsWith('#') && Find(rival, end) is >= 0 and var i)
+				at = e.Behind?.Contains(rival) != true ? Math.Max(at, i + 1) : at < 0 ? i : Math.Min(at, i);
+		return at;
+	}
+
+	// whether a line would be in front of another one again, back home
+	static bool ComesBefore(SettingsDocument doc, BrokenGroup g, BrokenLine e, SLine other)
+	{
+		var mod = HomeMod(doc, g);
+		var cat = mod?.Category ?? HomeCategory(doc, g);
+		if (cat == null) return false;   // that will be a new one, at the end of the list
+		int at = g.ModTitle != null && mod == null ? -1 : Place(doc, mod, cat, e);
+		return (at >= 0 ? at : NextMod(doc, g)?.Start ?? cat.End) <= other.Index;
+	}
+
+	// what has no place any more comes back as a mod at the end of its category, or in front of this one: the first there that stood behind
+	// one of the lines and is for the same file of the game, unless it also has a line that was in front
+	static ModEntry NextMod(SettingsDocument doc, BrokenGroup g)
+	{
+		var behind = g.Lines.SelectMany(e => e.Behind ?? new()).ToHashSet();
+		var before = g.Lines.SelectMany(e => (e.Rivals ?? new()).Except(e.Behind ?? new())).Where(n => !n.StartsWith('#')).ToHashSet();
+		return HomeCategory(doc, g).Mods.FirstOrDefault(m => m.Directives.Any(l => NamesOf(l).Any(behind.Contains)) && !m.Directives.Any(l => before.Contains(l.Raw.Trim())));
+	}
+
 	static string PutBack(SettingsDocument doc, BrokenGroup g, List<BrokenLine> lines)
 	{
-		ModCategory Cat() => doc.FindCategory(g.CatKey)
-		                     ?? doc.Categories.FirstOrDefault(c => !c.Implicit && string.Equals(c.Name, g.CatName, StringComparison.OrdinalIgnoreCase));
-		ModEntry Mod()
+		ModCategory Cat() => HomeCategory(doc, g);
+		ModEntry Mod() => HomeMod(doc, g);
+		void Recreate(string title, string note, List<string> raw)
 		{
-			if (g.ModTitle == null) return null;
-			// the mod may have been moved to another category since
-			return Cat()?.Mods.FirstOrDefault(m => m.Title == g.ModTitle)
-			       ?? doc.AllMods.FirstOrDefault(m => m.Title == g.ModTitle && m.Category.Key != CategoryName);
+			int before = Cat().Mods.IndexOf(NextMod(doc, g));
+			doc.InsertMod(Cat(), title, note, raw);
+			if (before >= 0) doc.MoveModTo(Cat().Mods[^1].Key, Cat().Key, before);
 		}
 
 		if (Cat() == null && Mod() == null) doc.AddCategory(g.CatName);
 
 		if (g.ModTitle != null && Mod() == null)
 		{
-			// the mod itself is gone: recreate it at the end of its category
-			doc.InsertMod(Cat(), g.ModTitle, "", lines.Select(e => e.Raw).ToList());
+			// the mod itself is gone
+			Recreate(g.ModTitle, "", lines.Select(e => e.Raw).ToList());
 			return $"{g.CatName} / {g.ModTitle} (recreated)";
 		}
 
 		// positions are worked out on the file as it is now, then all lines are inserted in one go
 		var mod = Mod();
 		var cat = mod?.Category ?? Cat();
-		int lo = Math.Max(0, mod?.Start ?? cat.HeaderIndex), hi = mod?.End ?? cat.End;
 		var inserts = new List<(int Pos, string Raw)>();
 		var leftover = new List<string>();
 		foreach (var e in lines)
 		{
-			int pos = -1;
-			if (e.Anchor != null)
-				for (int i = lo; i < hi; i++)
-					if (doc.Raw[i] == e.Anchor) { pos = i + 1; break; }
-			if (pos < 0 && mod != null) pos = mod.End;
+			int pos = Place(doc, mod, cat, e);
 			if (pos < 0) leftover.Add(e.Raw);    // untitled block whose neighbour vanished
 			else inserts.Add((pos, e.Raw));
 		}
 		doc.ChangeLines([], inserts);
 		if (leftover.Count > 0)
 		{
-			doc.InsertMod(Cat(), g.GroupTitle, "returned from BROKEN", leftover);
+			Recreate(g.GroupTitle, "returned from BROKEN", leftover);
 			return $"{g.CatName} / {g.GroupTitle}";
 		}
 		return g.CatName + " / " + (g.ModTitle ?? g.GroupTitle);
@@ -269,19 +382,42 @@ static class Broken
 	public static void RenamedMod(string catKey, string oldTitle, string newTitle)
 	{
 		foreach (var g in State.Groups.Where(g => g.CatKey == catKey && g.ModTitle == oldTitle)) g.ModTitle = newTitle;
+		AlsoCalled("#" + oldTitle, "#" + newTitle);
 	}
 
 	public static void RenamedCategory(string oldKey, string newName)
 	{
 		foreach (var g in State.Groups.Where(g => g.CatKey == oldKey)) { g.CatKey = newName; g.CatName = newName; }
+		AlsoCalled("# " + oldKey, "# " + newName);
 	}
 
-	public static void RecordPatch(ReplaceResult result, SettingsDocument doc)
+	static void AlsoCalled(string before, string now)   // as NamesOf writes it
 	{
-		State.LastPatch = DateTime.Now;
-		State.LastPatchErrors = result.erroredLines
-			.Where(n => n - 1 >= 0 && n - 1 < doc.Raw.Count)
-			.Select(n => doc.Raw[n - 1].Trim()).Distinct().ToList();
+		foreach (var names in State.Groups.SelectMany(g => g.Lines).SelectMany(e => new[] { e.Rivals, e.Behind }))
+			if (names != null && names.Contains(before)) names.Add(now);
+	}
+
+	// lines: the list the patch ran with; it can have been reloaded since. run: what a rebuild of only some archives had to put in. The
+	// lines that are in now haven't failed any more, and nothing changes for those it had nothing to do with. (null: a whole patch)
+	public static void RecordPatch(ReplaceResult result, SLine[] lines, Config run = null)
+	{
+		SLine[] At(IEnumerable<int> numbers) => numbers.Where(n => n > 0 && n <= lines.Length).Select(n => lines[n - 1]).ToArray();
+		static List<string> Raw(IEnumerable<SLine> some) => some.Select(l => l.Raw.Trim()).Distinct().ToList();
+		// a missing file is watched by itself: its line is fine again as soon as the file is back, there is no patch to wait for. One that
+		// can't be read is noted, but it only counts until it can be
+		var failed = Raw(At(result.erroredLines.Except(result.leftOutLines)).Where(l => !l.FileMissing));
+		var unread = Raw(At(result.leftOutLines).Where(l => !l.FileMissing));
+		if (run == null) (State.LastPatch, State.LastPatchErrors, State.Unread) = (DateTime.Now, failed, unread);
+		else
+		{
+			var tried = Raw(At(run.changeList.Keys.Select(k => run.lineNumberByGamePath.GetValueOrDefault(k))
+				.Concat(run.hashChangeList.Keys.Select(k => run.lineNumberByHash.GetValueOrDefault(k)))
+				.Concat(run.wemChangeList.Keys.Select(k => run.lineNumberByWem.GetValueOrDefault(k)))));
+			State.LastPatchErrors = State.LastPatchErrors.Except(tried).Union(failed).ToList();
+			State.Unread = State.Unread.Except(tried).Union(unread).ToList();
+			var fine = tried.Except(failed).Except(unread).ToHashSet();
+			foreach (var e in State.Groups.SelectMany(g => g.Lines).Where(e => e.Reason is FailedInPatch or Unreadable && fine.Contains(e.Raw.Trim()))) e.Reason = "";
+		}
 		Save();
 	}
 }

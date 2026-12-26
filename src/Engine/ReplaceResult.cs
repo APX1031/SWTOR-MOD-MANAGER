@@ -41,6 +41,12 @@ public class ReplaceResult
 	/// <summary>settings.txt line numbers (1 based) that produced an error, for the summary.</summary>
 	public HashSet<int> erroredLines { get; } = new();
 
+	/// <summary>MOD MANAGER: those of them whose file is in an archive, but whose replacement could not be read or written.</summary>
+	public HashSet<int> leftOutLines { get; } = new();
+
+	/// <summary>MOD MANAGER: the hashes of these files, and of those that the patch makes from other lines.</summary>
+	public HashSet<ulong> leftOut { get; } = new();
+
 	public int totalErrors => missingReplacementFiles + notFoundInArchives + failed;
 
 	public double seconds { get; set; }
