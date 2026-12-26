@@ -1869,6 +1869,14 @@ sealed partial class MainForm
 			    "Restoring puts the original archives back exactly as they were before patching.\n\nThe SWTOR launcher will then treat them as unverified and do a full file check the next time it starts, which can take a long time.\n\nRestore the backup anyway?",
 			    "Restore backup - are you sure?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
 			return;
+		if (isBusy || patchStarting) return;   // PLAY was lit while that was open: the patch has started
+		// It can be installing a game update, and it writes its lists last: until then a backup of the version before looks current
+		if ((launcherOpen || IsProcessRunning(LAUNCHER_PROCESS, installFolder)) && HasLists)
+		{
+			MessageBox.Show(this, "Close the launcher first. While it is open it can be updating the game files, and a backup could put an old one back.\n\nNothing was restored.",
+				"Restore backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			return;
+		}
 
 		try
 		{
@@ -1896,6 +1904,7 @@ sealed partial class MainForm
 			files = files.Except(stale).ToArray();
 			MessageBox.Show(this, $"{stale.Count} backup(s) are from an older game version and are skipped (see the console). Restoring them would break those archives at the next launcher update.\n\nThe next patch replaces them with fresh backups.",
 				"Restore backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			if (isBusy || patchStarting) return;
 		}
 		SetBusy(true);
 		ShowPatchSummary(null);
@@ -2449,7 +2458,7 @@ sealed partial class MainForm
 		{
 			swap.GameDir = installFolder;
 			if (swap.State.Live == "building") swap.AbortBuild(!through && LauncherWrites);
-			else if (swap.State.Live == "modded" && swap.State.ForceCheckNext) swap.ReleaseForLauncherCheck();
+			else if (swap.State.Live == "modded" && swap.State.ForceCheckNext) swap.ReleaseForLauncherCheck(launcherOpen: !through && LauncherWrites);
 			else swap.SwapOut(launcherOpen: !through && LauncherWrites);   // also takes back a swap in that stopped half-way
 			if (SwapOutPending)
 			{
@@ -2689,16 +2698,16 @@ sealed partial class MainForm
 				if (swap.State.Live == "building")   // they are in, but the cache could not be recorded
 				{
 					halfPatched = lastWritten;   // one whose clean copy is gone stays modded
-					swap.AbortBuild();
+					swap.AbortBuild(LauncherWrites);
 				}
-				else swap.SwapOut();
+				else swap.SwapOut(launcherOpen: LauncherWrites);
 			}
 			swap.Discard();
 			logger.Log("FAST SWAP: cache cleared. The next PLAY patches normally and builds it again.");
 		}
 		catch (Exception ex)
 		{
-			logger.Error($"FAST SWAP: could not clear the cache: {SwapProblem(ex, out _)}.");
+			logger.Error($"FAST SWAP: could not clear the cache: {SwapProblem(ex, out _)}." + (ex is SwapManager.LauncherAtWork ? " Clear it again when the launcher is done." : ""));
 			FinishSwapOut();
 		}
 		UpdateReadouts();

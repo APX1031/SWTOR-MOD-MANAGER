@@ -1,9 +1,32 @@
-# SWTOR Mod Manager 1.0.13
+# SWTOR Mod Manager 1.0.14
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.13
+## What's new in 1.0.14
+
+This version repairs five faults in **Fast swap**. The first two were new in 1.0.13, so if you have that version,
+please update.
+
+- **Fix: an old game file could replace a new one while the launcher was installing a game update.** This could happen
+  after **Tools ▾ → Fast swap: full launcher check next time**, or if one of the cache's original files was missing.
+  Now the mod manager waits until the launcher is done with the file.
+- **Fix: every PLAY could take as long as the first one.** This happened if a mod changes one of the game's
+  `swtor_test_` files and your mods had been applied without the cache once. Clearing the cache didn't help. Now
+  it's back to under a second. On Steam, let Steam verify the game files once.
+- **Fix: Restore backup and Fast swap: clear cache could also put old game files back** while the launcher was
+  installing a game update. Restore backup now asks you to close the launcher first. If the cache can't be cleared
+  yet, the console says so, and you can clear it again once the launcher is done.
+- **Fix: a backup could be made of a `swtor_test_` file that still had mods in it.** You don't have to do anything
+  about it: the mod manager never put such a backup back.
+- **Fix: the warning about a missing original file came again every 5 seconds** as long as a game file was in use.
+  Now the console says it once.
+- **Did the game stop working after a game update with 1.0.13?** Close the game and the launcher, then click **Open
+  launcher** in the mod manager. If it asks what to do with modded files, choose **Set aside**. The launcher then
+  downloads the right ones. If the game still doesn't start, close both again and choose **Tools ▾ → Check game
+  archives**. On Steam, let Steam verify the game files instead.
+
+## Also in 1.0.13
 
 This version makes **Fast swap** more reliable. Before, mods could go missing or the wrong game files could stay in
 the game folder if something got in the way, like a second launcher, a file in use, a full drive or a crash.

@@ -22,8 +22,8 @@
     <AssemblyTitle>SWTOR Mod Manager</AssemblyTitle>
     <Company>SWTOR Mod Manager</Company>
     <Copyright></Copyright>
-    <Version>1.0.13</Version>
-    <InformationalVersion>1.0.13</InformationalVersion>
+    <Version>1.0.14</Version>
+    <InformationalVersion>1.0.14</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <NoWarn>$(NoWarn);1701;1702;IDE1006;WFO1000;CS8632;CA1416</NoWarn>
   </PropertyGroup>

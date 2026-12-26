@@ -190,6 +190,10 @@ sealed class SwapManager
 	// (Nothing waits for the launcher because of that, see ModdedLeft)
 	bool StillModded(string rel) => ModdedIsLive(rel) || SameStamp(Stamp(Live(rel)), State.Patched?.GetValueOrDefault(rel));
 
+	// The same for a swap and a quick rebuild. Nobody resets an archive that is on no list (swtor_test_*), so PrepareBuild takes it as the patch without the cache has left it.
+	// After every game it is back like that, with the size and the date of the note: that would mean a full rebuild at every PLAY.
+	bool NotClean(string rel, Dictionary<string, long> sizes) => ModdedIsLive(rel) || (sizes.Count == 0 || sizes.ContainsKey(rel)) && StillModded(rel);
+
 	Dictionary<string, long[]> StillPatched() => (State.Patched ?? new()).Where(a => SameStamp(Stamp(Live(a.Key)), a.Value)).ToDictionary(a => a.Key, a => a.Value);
 
 	// After every patch without the cache, however it ended. written: the archives it has changed, and how it left them
@@ -255,6 +259,7 @@ sealed class SwapManager
 
 	// the files of the last move, so a failure can be traced to whatever has them open
 	public static string[] LastMove { get; private set; }
+	string missingSaid;   // the clean copies that the console has named as missing: SwapOut is tried again every few seconds
 
 	static void Move(string from, string to, bool overwrite = false)
 	{
@@ -348,7 +353,7 @@ sealed class SwapManager
 		foreach (string rel in State.Files)
 		{
 			var live = Stamp(Live(rel));
-			if (live == null || CleanSize(rel, sizes) is not long expected || live[0] != expected || StillModded(rel))
+			if (live == null || CleanSize(rel, sizes) is not long expected || live[0] != expected || NotClean(rel, sizes))
 			{
 				why = rel + (noLists ? " changed since the cache was built (game update?)" : " in the game folder is not the clean version");
 				return null;
@@ -492,16 +497,21 @@ sealed class SwapManager
 			foreach (string rel in State.Files.Where(r => !File.Exists(Live(r))))
 				if (File.Exists(Clean(rel))) Move(Clean(rel), Live(rel));
 				else if (File.Exists(Mod(rel))) Move(Mod(rel), Live(rel));
-			log.Warning($"FAST SWAP: {noClean.Count} clean cop{(noClean.Count == 1 ? "y is" : "ies are")} missing from swapcache\\clean (e.g. {Path.GetFileName(noClean[0])}) - "
-			            + "not swapping out, so no archive leaves the game folder.");
+			string missing = string.Join("|", noClean);
+			if (missing != missingSaid)
+				log.Warning($"FAST SWAP: {noClean.Count} clean cop{(noClean.Count == 1 ? "y is" : "ies are")} missing from swapcache\\clean (e.g. {Path.GetFileName(noClean[0])}) - "
+				            + "not swapping out, so no archive leaves the game folder.");
+			missingSaid = missing;
 			State.Live = "modded";
-			ReleaseForLauncherCheck(asked: false);
+			ReleaseForLauncherCheck(asked: false, launcherOpen);
+			missingSaid = null;
 			return 0;
 		}
 
 		var (sizes, key, all) = Lists(GameDir, log, before: State.ManifestKey);
 		var sw = Stopwatch.StartNew();
 		Begin("swapping-out", tries);
+		missingSaid = null;
 		int lost = 0;
 		EachArchive(State.Files, rel =>
 		{
@@ -549,10 +559,11 @@ sealed class SwapManager
 	// Leave the modded set in place: the next launcher start does its full check/repair like before.
 	// That is only for what it does repair (see ModdedLeft). Nobody would put the others back any more, so they get their clean copy now.
 	// asked: by FULL LAUNCHER CHECK NEXT TIME. Otherwise some clean copies are missing, and all the others go back.
-	public void ReleaseForLauncherCheck(bool asked = true)
+	// launcherOpen: see LauncherAtWork
+	public void ReleaseForLauncherCheck(bool asked = true, bool launcherOpen = false)
 	{
 		if (State.Live != "modded") return;
-		var (sizes, key) = Manifest();
+		var (sizes, key, all) = Lists(GameDir, log, before: State.ManifestKey);
 		int left = 0;
 		EachArchive(State.Files, rel =>
 		{
@@ -562,9 +573,10 @@ sealed class SwapManager
 			{
 				// Repaired or updated since. When it has only got another date, or isn't as the lists say, its clean copy goes back (as in SwapOut)
 				if (now == null || clean == null) return;
+				LastMove = new[] { Live(rel), Clean(rel) };
+				if (launcherOpen && NotThrough(rel, now, was, sizes, all)) throw new LauncherAtWork(rel);
 				bool newer = sizes.TryGetValue(rel, out long listed) ? now[0] == listed && (key != State.ManifestKey || clean[0] != listed) : now[0] != was?[0];
 				if (newer) return;
-				LastMove = new[] { Live(rel), Clean(rel) };
 				SafeFile.Writable(Live(rel));
 				Move(Clean(rel), Live(rel), overwrite: true);
 				return;
@@ -943,7 +955,7 @@ sealed class SwapManager
 		foreach (string rel in State.Files)
 		{
 			var live = Stamp(Live(rel));
-			if (live == null || StillModded(rel) || (!noLists && CleanSize(rel, sizes) is long exp && live[0] != exp)) { why = rel + " in the game folder is not clean"; return null; }
+			if (live == null || NotClean(rel, sizes) || (!noLists && CleanSize(rel, sizes) is long exp && live[0] != exp)) { why = rel + " in the game folder is not clean"; return null; }
 			if (!SameStamp(Stamp(Mod(rel)), State.Modded.GetValueOrDefault(rel))) { why = "cached " + rel + " is missing or changed"; return null; }
 			// after a game update: an archive the launcher rewrote has a new clean version under its mod
 			if (gameUpdated && !SameStamp(live, State.CleanStamps.GetValueOrDefault(rel))) updated.Add(rel);
@@ -1007,6 +1019,7 @@ sealed class SwapManager
 			lineNumberByGamePath = full.lineNumberByGamePath,
 			lineNumberByHash = full.lineNumberByHash,
 			lineNumberByWem = full.lineNumberByWem,
+			holdsMods = full.holdsMods,
 		};
 		foreach (var (gamePath, file) in full.changeList)
 			if (inAffected.Contains(H(Helpers.FileNameToHash(gamePath)))) run.changeList[gamePath] = file;
