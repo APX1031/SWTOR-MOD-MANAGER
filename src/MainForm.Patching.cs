@@ -1877,6 +1877,14 @@ sealed partial class MainForm
 				"Restore backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
 			return;
 		}
+		// The same when it was closed half-way
+		if (HasLists && UpdateGuard.UpdateUnfinished(installFolder))
+		{
+			logger.Warning("RESTORE BACKUP: the launcher isn't through with a game update, so nothing was restored. Open it and let it finish.");
+			MessageBox.Show(this, "The launcher has started a game update and isn't through with it. A backup could put an old archive over a new one.\n\nNothing was restored. Open the launcher and let it finish. If it hangs, close it and use TOOLS → FIX STUCK LAUNCHER UPDATE.",
+				"Restore backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			return;
+		}
 
 		try
 		{

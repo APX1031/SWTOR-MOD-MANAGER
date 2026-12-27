@@ -1,9 +1,21 @@
-# SWTOR Mod Manager 1.0.14
+# SWTOR Mod Manager 1.0.15
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.14
+## What's new in 1.0.15
+
+This version repairs two faults that could get in the way of a game update. On Steam neither of them happened.
+
+- **Fix: files that the launcher had just updated were taken for modded ones.** This happened if you closed the launcher
+  before a game update was done, for example because it was stuck. **Set aside** then moved those files away, and the
+  launcher had to redo them. Now the mod manager leaves them to the launcher until the update is done.
+- **Fix: Restore backup could put old game files back** if the launcher was closed in the middle of a game update. Now it
+  restores nothing until the update is done, and tells you why.
+- **Did you click Set aside during an update?** The files are in the folder `_broken_` with the date, inside the game
+  folder. Once the game is updated and starts normally, you can delete that folder.
+
+## Also in 1.0.14
 
 This version repairs five faults in **Fast swap**. The first two were new in 1.0.13, so if you have that version,
 please update.

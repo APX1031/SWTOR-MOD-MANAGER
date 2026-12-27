@@ -21,7 +21,8 @@ namespace ModManager;
 //   - an archive the last patch wrote to, whose size and timestamp are still what the patch left
 //     (data\modded_live.json); the launcher repairing it changes both, and it drops out;
 //   - an archive whose size differs from the launcher's signed file list (catches older tools; mods
-//     written in place keep the size and can't be seen this way);
+//     written in place keep the size and can't be seen this way). Not while a game update is unfinished:
+//     the launcher writes the list last, so the archives it is through with differ from it too;
 //   - an archive that FAST SWAP had to leave modded, because its clean copy was gone.
 // Archives FAST SWAP has modded in are left to FAST SWAP. An archive with a .solidpartial is the
 // launcher's own unfinished update, and is left to the launcher.
@@ -126,6 +127,21 @@ sealed class UpdateGuard
 
 	// ---- the check ----------------------------------------------------------------------------------------
 
+	// The launcher has begun a game update (or a repair) and isn't through: one of its unfinished files is newer than its file list, which it
+	// writes last. Until then the archives it has finished have the new size and the list has the old one, so sizes say nothing. (2026-12-27: seven
+	// updated archives were taken for modded and set aside at every start of a launcher that was stuck.) An older one is a leftover.
+	public static bool UpdateUnfinished(string gameDir)
+	{
+		foreach (var (dir, lists) in new[] { ("Assets", "assets_*.swtor.metafile.json"), (Path.Combine("swtor", "retailclient"), "retailclient.swtor.metafile.json") })
+		{
+			var d = new DirectoryInfo(Path.Combine(gameDir, dir));
+			if (!d.Exists) continue;
+			var written = d.GetFiles(lists).Select(f => f.LastWriteTimeUtc).DefaultIfEmpty(DateTime.MaxValue).Max();   // no list (Steam): nothing to compare
+			if (d.GetFiles("*.tor" + StuckUpdateFix.PartialExt).Any(f => f.LastWriteTimeUtc > written)) return true;
+		}
+		return false;
+	}
+
 	public List<Finding> Check(SwapManager swap = null)
 	{
 		var findings = new List<Finding>();
@@ -145,15 +161,21 @@ sealed class UpdateGuard
 			else { j.Remove(rel); pruned = true; }   // the launcher or FAST SWAP has replaced it since
 		}
 		if (pruned) SaveJournal(j);
+		// (a missing archive: the launcher has yet to write it, or its stuck one was set aside)
+		bool unfinished = UpdateUnfinished(GameDir) || sizes.Keys.Any(rel => rel.EndsWith(".tor", StringComparison.OrdinalIgnoreCase) && !File.Exists(Live(rel)));
+		int leftAlone = 0;
 		foreach (var (rel, want) in sizes)
 		{
 			// archives only: other files on the list (LoadingScreen.jpg, which the loading screen handler
 			// rotates on purpose) are harmless for an update - the launcher just downloads them again
 			if (!rel.EndsWith(".tor", StringComparison.OrdinalIgnoreCase)) continue;
 			var fi = new FileInfo(Live(rel));
-			if (fi.Exists && fi.Length != want && !why.ContainsKey(rel))
-				why[rel] = $"size differs from the game's file list ({fi.Length:N0} vs {want:N0} bytes)";
+			if (!fi.Exists || fi.Length == want || why.ContainsKey(rel)) continue;
+			if (unfinished) leftAlone++;
+			else why[rel] = $"size differs from the game's file list ({fi.Length:N0} vs {want:N0} bytes)";
 		}
+
+		if (leftAlone > 0) log.Log($"Update guard: the launcher isn't through with a game update. {leftAlone} archive(s) with another size than in its file list are left to it.");
 
 		var left = swap?.LeftModded() ?? new();   // the launcher only repairs those whose size is wrong, and on Steam none
 		foreach (string rel in left.Keys) why.TryAdd(rel, "left modded by FAST SWAP");
@@ -266,6 +288,7 @@ sealed class UpdateGuard
 
 		// a: patched by us, current backup       b: patched by us, stale backup (older version size)
 		// c: grown by an older tool, no backup    d: clean                     e: launcher mid-update (.solidpartial)
+		string listFile = Path.Combine(assets, "assets_shared.swtor.metafile.json");
 		FileList(("a.tor", 100), ("b.tor", 100), ("c.tor", 100), ("d.tor", 100), ("e.tor", 100), ("LoadingScreen.jpg", 100));
 		File.WriteAllBytes(A("LoadingScreen.jpg"), Bytes(140, 3));   // rotated by the loading screen handler: not an archive, never flagged
 		File.WriteAllBytes(A("a.tor"), Bytes(100, 1)); File.WriteAllBytes(Path.Combine(backup, "a.tor"), Bytes(100, 9));
@@ -273,6 +296,7 @@ sealed class UpdateGuard
 		File.WriteAllBytes(A("c.tor"), Bytes(130, 1));
 		File.WriteAllBytes(A("d.tor"), Bytes(100, 9));
 		File.WriteAllBytes(A("e.tor"), Bytes(120, 1)); File.WriteAllBytes(A("e.tor") + StuckUpdateFix.PartialExt, Bytes(10, 0));
+		File.SetLastWriteTimeUtc(A("e.tor") + StuckUpdateFix.PartialExt, File.GetLastWriteTimeUtc(listFile).AddDays(-1));   // a leftover from before the list
 
 		var g = new UpdateGuard(new NullLogger()) { GameDir = game, JournalPath = Path.Combine(root, "journal.json"), BackupDir = backup };
 		g.RecordPatched(new[] { A("a.tor"), A("b.tor") });
@@ -353,6 +377,23 @@ sealed class UpdateGuard
 		restored = g.RestoreClean(g.Check());
 		Check("an archive that was made read-only after the patch is put back too", restored == 2 && Now() == "9,9,9" && !new FileInfo(A("a.tor")).IsReadOnly, Now());
 		foreach (string n in new[] { "a.tor", "b.tor", "d.tor" }) new FileInfo(Path.Combine(backup, n)).IsReadOnly = false;
+
+		// a game update that isn't through: a is still modded by our patch, b is updated already (new size, old list), c is what the launcher is writing
+		foreach (string f in Directory.GetFiles(assets)) File.Delete(f);
+		FileList(("a.tor", 100), ("b.tor", 100), ("c.tor", 100));
+		var listed = File.GetLastWriteTimeUtc(listFile);
+		File.WriteAllBytes(A("a.tor"), Bytes(130, 1)); File.WriteAllBytes(A("b.tor"), Bytes(110, 2)); File.WriteAllBytes(A("c.tor") + StuckUpdateFix.PartialExt, Bytes(120, 0));
+		File.SetLastWriteTimeUtc(A("c.tor") + StuckUpdateFix.PartialExt, listed.AddMinutes(1));
+		g.RecordPatched(new[] { A("a.tor") });
+		string Flagged() => string.Join(",", g.Check().Select(f => f.Name));
+		Check("unfinished game update: an archive the launcher has updated isn't taken for modded, one our patch wrote is", UpdateUnfinished(game) && Flagged() == "a.tor", Flagged());
+		File.Delete(A("c.tor") + StuckUpdateFix.PartialExt);
+		Check("...also after FIX STUCK UPDATE has set the stuck one aside (it is missing then)", Flagged() == "a.tor", Flagged());
+		File.WriteAllBytes(A("c.tor"), Bytes(100, 9)); File.WriteAllBytes(A("c.tor") + StuckUpdateFix.PartialExt, Bytes(120, 0));
+		File.SetLastWriteTimeUtc(A("c.tor") + StuckUpdateFix.PartialExt, listed.AddDays(-1));
+		Check("a leftover from before the list was written doesn't count: the wrong size is flagged again", !UpdateUnfinished(game) && Flagged() == "a.tor,b.tor", Flagged());
+		FileList(("a.tor", 130), ("b.tor", 110), ("c.tor", 100));
+		Check("the update is through (new list): the updated archive is clean", Flagged() == "a.tor", Flagged());
 
 		try { Directory.Delete(root, true); } catch { }
 		log.Insert(0, $"=== UPDATE GUARD: {pass} passed, {fail} failed{Environment.NewLine}");
