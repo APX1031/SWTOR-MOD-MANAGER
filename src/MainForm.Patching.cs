@@ -1636,6 +1636,8 @@ sealed partial class MainForm
 		string launcherPath = Path.Combine(installFolder, "launcher.exe");
 		if (!File.Exists(launcherPath)) { logger.Error("Could not find launcher.exe in " + installFolder); return; }
 
+		if (!RoomForFastSwapOrAnyway()) return;
+
 		// a game update applied over modded archives breaks them - the launcher only ever sees clean ones
 		if (!SwappedOutForLauncher()) return;
 		if (!await GuardBeforeLauncherAsync(interactive: true)) return;
@@ -1671,6 +1673,49 @@ sealed partial class MainForm
 			if (profile != null) logger.Log("Login automation: using account \"" + profile.name + "\".");
 			_ = LoginAutomation.RunAsync(options, profile, () => FindLauncherWindow(out _), logger, loginAutomationCts.Token);
 		}
+	}
+
+	// Without room for its cache FAST SWAP does nothing: every patch is a full one, and after the game the archives have to be cleaned one by one. Until
+	// now only a line in the console said so, at PLAY. False when the launcher isn't to be opened.
+	bool RoomForFastSwapOrAnyway()
+	{
+		if (!ui.FastSwap || !doc.Lines.Any(l => l.Active)) return true;
+		SwapManager.NoRoom room;
+		try
+		{
+			swap.GameDir = installFolder;
+			room = swap.ShortOfRoom(options.createBackup);
+		}
+		catch (Exception ex)   // only a hint: it never keeps the launcher from starting
+		{
+			logger.Warning("FAST SWAP: could not check the free space: " + ex.Message);
+			return true;
+		}
+		if (room == null) return true;
+
+		string drive = Path.GetPathRoot(Path.GetFullPath(installFolder)).TrimEnd('\\');
+		long missing = SwapManager.UpToGB(room.Missing);
+		logger.Warning($"FAST SWAP: not enough room on {drive} ({room.Free >> 30} GB free, about {missing} GB more needed). The mods are patched in from scratch every time until there is.");
+		var (body, footer) = NoRoomText(room, drive, options.createBackup, HasLists);
+		return SkinDialog.Show(this, "Not enough room for FAST SWAP", "NOT ENOUGH ROOM FOR FAST SWAP", Skin.Warn, body, null, footer,
+			new SkinDialog.Choice("OPEN ANYWAY", DialogResult.Yes, Skin.Amber),
+			new SkinDialog.Choice("CANCEL", DialogResult.Cancel, Skin.Dim)) == DialogResult.Yes;
+	}
+
+	internal static (string body, string footer) NoRoomText(SwapManager.NoRoom room, string drive, bool backups, bool launcherRepairs)
+	{
+		long missing = SwapManager.UpToGB(room.Missing);
+		string body = $"Drive {drive} has {room.Free >> 30} GB free. FAST SWAP needs about {missing} GB more to keep a second copy of the modded game archives, so it can't work right now.\n\n" +
+			"If you open the launcher anyway:\n" +
+			"  -  Your mods still work.\n" +
+			"  -  Every APPLY MODS is a full patch: minutes instead of seconds.\n" +
+			"  -  " + (backups ? "After you play, CLEANING ARCHIVES can take minutes too. It has to copy\n     the clean archives back from the backups."
+				: launcherRepairs ? "BACKUP ARCHIVES is off, so after you play the launcher has to repair\n     the modded archives itself."
+				: "BACKUP ARCHIVES is off, so the modded archives stay in the game folder\n     until Steam repairs them.") + "\n\n" +
+			$"To fix it, free up about {missing} GB on {drive} and apply your mods. That one is still slow, but it makes the copies. After that it's fast again.";
+		string footer = (room.SizeKnown ? "" : "FAST SWAP doesn't know yet how much your mods take, so it asks for plenty of room. Applying them once measures it, and it may need less after that.\n\n") +
+			"Don't want this message? Switch FAST SWAP off. Until there is enough room, that makes no difference.";
+		return (body, footer);
 	}
 
 	async void launcherLockTimer_Tick(object sender, EventArgs e)

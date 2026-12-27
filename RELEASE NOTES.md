@@ -1,9 +1,17 @@
-# SWTOR Mod Manager 1.0.15
+# SWTOR Mod Manager 1.0.16
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.15
+## What's new in 1.0.16
+
+- **New: Open launcher warns you when there isn't enough room for Fast swap.** Without room it can't work: your mods
+  still load, but patching takes minutes every time, and so can cleaning up after you play. Until now only the console
+  said so. The popup shows how much space is missing on the drive, what happens and how to fix it. Click **Open anyway**
+  to start the launcher as usual.
+- You won't see it if Fast swap already works for you, if it's switched off, or if no mods are on.
+
+## Also in 1.0.15
 
 This version repairs two faults that could get in the way of a game update. On Steam neither of them happened.
 

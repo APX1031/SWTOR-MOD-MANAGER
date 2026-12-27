@@ -642,6 +642,42 @@ sealed class SwapManager
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
 	}
 
+	internal static long UpToGB(long bytes) => bytes + (1L << 30) - 1 >> 30;
+
+	// The room that has to be free for a full build. backups: it makes one of each archive that has none yet.
+	long RoomNeeded(bool backups, Dictionary<string, long> sizes, out bool ranFull)
+	{
+		long size = CacheSize;
+		if (size == 0) size = 100L << 30;   // not known yet: that is enough for the backups too
+		else if (backups)
+			size += (State.Files.Count > 0 ? State.Files : State.PredictFiles ?? new()).Where(r => !File.Exists(Backup(r)))
+				.Sum(r => sizes.TryGetValue(r, out long clean) ? clean : Stamp(Live(r))?[0] ?? 0);
+		ranFull = State.FullAt > size;
+		return Math.Max(size, State.FullAt) + SPARE;
+	}
+
+	// Free: what Windows shows. Missing: how much more it has to be. SizeKnown: false as long as no patch has shown how much these mods take.
+	public sealed record NoRoom(long Free, long Missing, bool SizeKnown);
+
+	// Before the launcher starts: is the drive too full for the cache that the next PLAY would have to make? Null when there is room, or when the
+	// cache is there already. PrepareBuild decides that at PLAY. By then the old cache is gone and the archives in the game folder are clean, so
+	// what both of them give back counts as free here.
+	public NoRoom ShortOfRoom(bool backups)
+	{
+		if (State.Live is not ("clean" or "none") || !SameVolume()) return null;
+		if (HasCache && State.Files.All(r => SameStamp(Stamp(Mod(r)), State.Modded.GetValueOrDefault(r)))) return null;
+		var (sizes, _) = Manifest();
+		long comesFree = Directory.Exists(ModdedDir) ? Directory.GetFiles(ModdedDir, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length) : 0;
+		foreach (string rel in sizes.Count > 0 ? sizes.Keys : StillPatched().Keys.AsEnumerable())
+		{
+			if (!rel.EndsWith(".tor", StringComparison.OrdinalIgnoreCase) || Stamp(Live(rel)) is not long[] live) continue;
+			long clean = sizes.Count > 0 ? sizes[rel] : Stamp(Backup(rel))?[0] ?? live[0];   // (Steam: only a backup makes it clean again)
+			comesFree += Math.Max(0, live[0] - clean);
+		}
+		long free = FreeSpace(), missing = RoomNeeded(backups, sizes, out _) - free - comesFree;
+		return missing > 0 ? new(free, missing, CacheSize > 0) : null;
+	}
+
 	public const string VERIFY = "right-click the game in your Steam library > Properties > Installed Files > Verify integrity of game files";
 	public bool OnTop { get; private set; }   // the next patch goes on top of mods that are still in there, and only the user can change that (see why)
 
@@ -671,13 +707,10 @@ sealed class SwapManager
 		// The old cache can't be used any more, so it goes before the free space is looked at. After a quick rebuild that had failed, what was
 		// left of it stayed on the disk, and because of that there was never enough room for a new one.
 		Discard(tries: 20);
-		long size = 100L << 30;   // not known yet: that is enough for the backups too
-		if (State.PredictSize > 0)
-			size = State.PredictSize + (config.createBackup ? State.PredictFiles.Where(r => !File.Exists(Backup(r))).Sum(r => Stamp(Live(r))?[0] ?? 0) : 0);
-		long need = Math.Max(size, State.FullAt) + SPARE, free = FreeSpace();
+		long need = RoomNeeded(config.createBackup, sizes, out bool ranFull), free = FreeSpace();
 		if (!SkipSpaceCheckForTests && free < need)
 		{
-			why = $"not enough free space ({free >> 30} GB free, ~{need + (1L << 30) - 1 >> 30} GB needed{(State.FullAt > size ? ": the last cache ran the disk full" : "")})";
+			why = $"not enough free space ({free >> 30} GB free, ~{UpToGB(need)} GB needed{(ranFull ? ": the last cache ran the disk full" : "")})";
 			return false;
 		}
 

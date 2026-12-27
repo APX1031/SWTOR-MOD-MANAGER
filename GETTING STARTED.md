@@ -196,7 +196,8 @@ Your changes save automatically.
 After that, mods load in under a second and the launcher doesn't need to repair anything.
 
 It only works if you **open the manager before the launcher and keep it open until the game closes**. It also
-needs enough free space on the game's drive. If something isn't right, the manager patches the normal way.
+needs enough free space on the game's drive: **Open launcher** warns you if there isn't, and says how much is missing.
+If something isn't right, the manager patches the normal way.
 
 **First time?** Follow **FAST SWAP FIRST TIME.md** step by step.
 
