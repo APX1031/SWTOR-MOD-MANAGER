@@ -1,9 +1,25 @@
-# SWTOR Mod Manager 1.0.17
+# SWTOR Mod Manager 1.0.18
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.17
+## What's new in 1.0.18
+
+This version repairs mods that didn't show up in game, and mods that came back on after you switched them off.
+
+- **Fix: small textures could stay empty.** The game refused to load a modded icon or texture if it was much smaller than
+  the game's own one. With a lot of modded icons, the DirectX 12 game could even stop responding at character select.
+- **Fix: models that are much smaller than the game's own one didn't show up**, for the same reason. Models that were
+  emptied on purpose, to hide something, still stay hidden.
+- **Fix: a mod you switched off could come back on.** This happened if some of its lines were in **BROKEN**, for example
+  because a file was missing. Those lines now go on and off together with their mod, also with **Enable all** and
+  **Disable all**. A line you switch off inside BROKEN yourself stays off.
+- **Fix: lines could come back from BROKEN in the wrong place** after you renamed or moved their mod.
+- **Were any of your textures or models missing in game?** After you update, choose **Tools ▾ → Fast swap: clear cache**
+  once, with the game and the launcher closed. Otherwise the ones that are already in the cache stay as they are. The
+  next patch takes longer that one time.
+
+## Also in 1.0.17
 
 - **New: Sync keeps your mods the same on two or more PCs.** Click **Sync ▾** at the bottom of the mod list. It uses a
   folder that all of your PCs can reach, like Google Drive, a shared folder on your home network or a USB disk.

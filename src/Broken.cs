@@ -28,6 +28,20 @@ sealed class BrokenLine
 	public string Below { get; set; }            // and the nearest one below it in its mod
 	public List<string> Rivals { get; set; }     // the other lines for the same file of the game that were on then, and their mods (null: not known, an older version parked it)
 	public List<string> Behind { get; set; }     // those of them that stood behind it: the first line for a file of the game is used
+	public OffWith OffWith { get; set; }         // why it is off
+	[System.Text.Json.Serialization.JsonIgnore] public bool JustOn { get; set; }   // went on with its mod after the last whole patch, as far as is known
+}
+
+// No: it is on, or the user has switched it off in BROKEN. Mod: it was switched off together with its mod, so it goes on with it again.
+// Alone: the same, and none of the lines still in the mod was on. Earlier: it was off already the last time that its mod was switched off
+enum OffWith { No, Mod, Alone, Earlier }
+
+// What the parked lines mean for the mods that are being switched
+sealed class ParkedLines
+{
+	public readonly HashSet<ModEntry> Homes = new();             // parked lines of these were switched
+	public readonly HashSet<ModEntry> Some = new();              // not on or off as a whole: a parked line was off already, or it is a remembered one that goes on
+	public readonly HashSet<(ModEntry, string)> Taken = new();   // files of the game that a parked line is on for, without another choice in its mod
 }
 
 sealed class BrokenGroup
@@ -150,7 +164,7 @@ static class Broken
 		var were = before.ToLookup(e => SettingsDocument.Plain(e.Raw).Trim());
 		Park(doc, doc.Lines.Where(l => l.IsDirective && l.Mod != null && !l.Mod.Category.Implicit && l.Mod.Category.Key != CategoryName && were.Contains(SettingsDocument.Plain(l.Raw).Trim()) && Problem(l) != null).ToList());
 		foreach (var e in State.Groups.SelectMany(g => g.Lines))
-			if (were[SettingsDocument.Plain(e.Raw).Trim()].FirstOrDefault(b => b.Raw.Trim() == e.Raw.Trim()) is { } was) (e.Reason, e.MovedAt) = (was.Reason, was.MovedAt);
+			if (were[SettingsDocument.Plain(e.Raw).Trim()].FirstOrDefault(b => b.Raw.Trim() == e.Raw.Trim()) is { } was) (e.Reason, e.MovedAt, e.OffWith) = (was.Reason, was.MovedAt, was.OffWith);
 	}
 
 	static int Park(SettingsDocument doc, List<SLine> lines)
@@ -160,6 +174,8 @@ static class Broken
 		var groups = new List<BrokenGroup>();
 		var now = DateTime.Now;
 		var rivals = doc.Lines.Where(l => l.Active).ToLookup(SettingsDocument.TargetKey);
+		// (also those of the same mod that are parked already and off with it)
+		var offToo = Entries(doc).SelectMany(x => Pairs(x.Entry, x.Group).Where(p => p.e.OffWith != OffWith.No).Select(p => (Mod: Home(doc, x.Group), p.l))).ToLookup(x => (x.Mod, SettingsDocument.TargetKey(x.l)), x => x.l);
 
 		foreach (var grp in lines.GroupBy(l => l.Mod))
 		{
@@ -184,7 +200,7 @@ static class Broken
 				string anchor = null;
 				for (int i = l.Index - 1; i >= cat.HeaderIndex; i--)
 					if (!moved.Contains(i) && doc.Raw[i].Trim().Length > 0) { anchor = doc.Raw[i]; break; }
-				var others = rivals[SettingsDocument.TargetKey(l)].Where(r => r.Raw.Trim() != l.Raw.Trim()).ToList();
+				var others = rivals[SettingsDocument.TargetKey(l)].Concat(offToo[(m, SettingsDocument.TargetKey(l))]).Where(r => r.Raw.Trim() != l.Raw.Trim()).ToList();
 				// one that is parked already stands at the end of the list. Its own note says whether it was in front of this one before,
 				// and when this one wasn't on then, the place counts that it would go back to now
 				bool IsBehind(SLine r)
@@ -216,6 +232,114 @@ static class Broken
 		return lines.Count;
 	}
 
+	// ---- on and off ---------------------------------------------------------------------------------
+
+	// The entries in BROKEN with what is remembered about them
+	static List<(ModEntry Entry, BrokenGroup Group)> Entries(SettingsDocument doc)
+	{
+		var entries = new List<(ModEntry, BrokenGroup)>();
+		foreach (var m in doc.FindCategory(CategoryName)?.Mods.Where(m => !m.Untitled) ?? [])
+			if (Tag.Match(m.Title) is { Success: true } t && int.Parse(t.Groups[1].Value) is var id && State.Groups.FirstOrDefault(x => x.Id == id) is { } g) entries.Add((m, g));
+		return entries;
+	}
+
+	static List<(SLine l, BrokenLine e)> Pairs(ModEntry entry, BrokenGroup g)
+	{
+		// pair the lines in the file with what we remember: same text first, then by order (edited lines)
+		var entries = g.Lines.OrderBy(e => e.Order).ToList();
+		var pairs = new List<(SLine l, BrokenLine e)>();
+		var unmatched = new List<SLine>();
+		foreach (var l in entry.Directives)
+		{
+			var e = entries.FirstOrDefault(x => x.Raw == l.Raw);
+			if (e != null) { entries.Remove(e); pairs.Add((l, e)); }
+			else unmatched.Add(l);
+		}
+		foreach (var l in unmatched)
+		{
+			if (entries.Count == 0) break;
+			pairs.Add((l, entries[0]));
+			entries.RemoveAt(0);
+		}
+		foreach (var e in entries) g.Lines.Remove(e);   // deleted from BROKEN by hand
+		foreach (var (l, e) in pairs.Where(p => p.e.Raw != p.l.Raw))   // the user's own correction goes home
+			(e.Raw, e.Rivals, e.Behind, e.OffWith) = (l.Raw, null, null, l.Active ? OffWith.No : e.OffWith);
+		return pairs;
+	}
+
+	static int SetActive(SettingsDocument doc, SLine l, BrokenLine e, bool on)
+	{
+		int changed = doc.SetLineActive(l, on);
+		e.Raw = doc.Raw[l.Index];
+		if (on) (e.OffWith, e.JustOn) = (OffWith.No, true);
+		return changed;
+	}
+
+	// how many parked lines were switched together with their mods the last time, for the console
+	public static int Followed { get; private set; }
+
+	// Mods are being switched, and their parked lines go with them. So a mod that is off stays off when they come home, and they are on
+	// again when it is. Those that the user has switched off in BROKEN stay off. goes: is this entry's home switched? (Its mod is null when it
+	// is gone.) all: does all of this mod go on, not only what it remembers? The caller parses the list again
+	public static ParkedLines SwitchParked(SettingsDocument doc, bool on, Func<ModEntry, ModEntry, ModCategory, bool> goes, Func<ModEntry, bool> all)
+	{
+		var result = new ParkedLines();
+		Followed = 0;
+		foreach (var home in Entries(doc).Select(x => (x.Entry, x.Group, Mod: Home(doc, x.Group))).Where(x => goes(x.Entry, x.Mod, x.Mod?.Category ?? HomeCategory(doc, x.Group)))
+			         .ToLookup(x => (object)x.Mod ?? x.Group))
+		{
+			var mod = home.Key as ModEntry;
+			var parked = home.SelectMany(x => Pairs(x.Entry, x.Group)).ToList();
+			int before = Followed;
+			if (on)
+			{
+				var chosen = parked.Where(p => p.l.Active || p.e.OffWith == OffWith.Alone).ToList();
+				var go = parked.Where(p => p.e.OffWith is OffWith.Mod or OffWith.Alone).ToList();
+				if (go.Count > 0 && mod != null) result.Some.Add(mod);
+				else if (go.Count == 0 && (mod == null || all(mod)))
+				{
+					var there = mod?.Directives.Where(d => d.Active).Select(SettingsDocument.TargetKey).ToHashSet() ?? new();
+					go = parked.Where(p => p.e.OffWith == OffWith.Earlier && there.Add(SettingsDocument.TargetKey(p.l))).ToList();
+					chosen.AddRange(go);
+				}
+				// (with two mods of the same title there is no telling whose choice it is)
+				if (mod != null && mod.Category.Mods.Count(m => m.Title == mod.Title) == 1)
+					foreach (var (l, e) in chosen) result.Taken.Add((mod, l.Verb + " " + l.Target));
+				foreach (var (l, e) in go) Followed += SetActive(doc, l, e, true);
+			}
+			else
+			{
+				bool others = mod?.ActiveCount > 0;
+				if (!others && !parked.Any(p => p.l.Active)) continue;   // it is off already
+				foreach (var (l, e) in parked)
+				{
+					if (l.Active) e.OffWith = others ? OffWith.Mod : OffWith.Alone;
+					else if (e.OffWith != OffWith.No) e.OffWith = OffWith.Earlier;
+					if (l.Active) Followed += SetActive(doc, l, e, false);
+					else if (mod != null) result.Some.Add(mod);
+				}
+			}
+			if (mod != null && Followed > before) result.Homes.Add(mod);
+		}
+		return result;
+	}
+
+	// A mod that was switched off is completely on, but not by a click on it: line by line, or in an editor. Then its parked lines are on too,
+	// or they would be missing without a word. Not in place of a line that was switched on for the same file of the game
+	static void FollowHome(SettingsDocument doc, List<string> messages)
+	{
+		int changed = 0;
+		foreach (var (entry, g) in Entries(doc).Where(x => x.Group.Lines.Any(e => e.OffWith == OffWith.Mod)))
+		{
+			if (Home(doc, g) is not { State: ModState.On } mod) continue;
+			var there = mod.Directives.Select(SettingsDocument.TargetKey).ToHashSet();
+			foreach (var (l, e) in Pairs(entry, g).Where(p => p.e.OffWith == OffWith.Mod && !there.Contains(SettingsDocument.TargetKey(p.l)))) changed += SetActive(doc, l, e, true);
+		}
+		if (changed == 0) return;
+		doc.Reparse();
+		messages.Add($"BROKEN: {changed} line(s) parked there are on again, like the mod");
+	}
+
 	// ---- return -------------------------------------------------------------------------------------
 
 	// Puts every fixed line back where it came from. Returns how many went back; messages say where to.
@@ -223,8 +347,7 @@ static class Broken
 	public static int ReturnFixed(SettingsDocument doc, List<string> messages, bool all = false)
 	{
 		Held.Clear();
-		var cat = doc.FindCategory(CategoryName);
-		if (cat == null)
+		if (doc.FindCategory(CategoryName) == null)
 		{
 			// the BROKEN category was deleted by hand: nothing left to track. A list without any lines is another matter:
 			// settings.txt could not be read yet (in use when the program started), and the lines are still in there
@@ -232,37 +355,13 @@ static class Broken
 			return 0;
 		}
 
-		var errors = State.LastPatchErrors.ToHashSet();
-		var failed = doc.Lines.Where(l => l.Active && errors.Contains(l.Raw.Trim())).Select(SettingsDocument.TargetKey).ToHashSet();
+		FollowHome(doc, messages);
+		var errors = State.LastPatchErrors.ToHashSet();   // (a line that has been switched off since then hasn't become right by that)
+		var failed = errors.Count == 0 ? new HashSet<string>() : doc.Lines.Where(l => l.IsDirective && errors.Contains(SettingsDocument.Plain(l.Raw).Trim())).Select(SettingsDocument.TargetKey).ToHashSet();
 		var work = new List<(BrokenGroup g, List<BrokenLine> lines)>();
-		foreach (var m in cat.Mods)
+		foreach (var (m, g) in Entries(doc))
 		{
-			if (m.Untitled) continue;
-			var t = Tag.Match(m.Title);
-			if (!t.Success) continue;
-			var g = State.Groups.FirstOrDefault(x => x.Id == int.Parse(t.Groups[1].Value));
-			if (g == null) continue;
-
-			// pair the lines in the file with what we remember: same text first, then by order (edited lines)
-			var entries = g.Lines.OrderBy(e => e.Order).ToList();
-			var pairs = new List<(SLine l, BrokenLine e)>();
-			var unmatched = new List<SLine>();
-			foreach (var l in m.Directives)
-			{
-				var e = entries.FirstOrDefault(x => x.Raw == l.Raw);
-				if (e != null) { entries.Remove(e); pairs.Add((l, e)); }
-				else unmatched.Add(l);
-			}
-			foreach (var l in unmatched)
-			{
-				if (entries.Count == 0) break;
-				pairs.Add((l, entries[0]));
-				entries.RemoveAt(0);
-			}
-			foreach (var e in entries) g.Lines.Remove(e);   // deleted from BROKEN by hand
-			foreach (var (l, e) in pairs.Where(p => p.e.Raw != p.l.Raw)) (e.Raw, e.Rivals, e.Behind) = (l.Raw, null, null);   // the user's own correction goes home
-
-			var fixedLines = pairs.Where(p => all || !StillBroken(p.l, p.e, failed)).Select(p => p.e).OrderBy(e => e.Order).ToList();
+			var fixedLines = Pairs(m, g).Where(p => all || !StillBroken(p.l, p.e, failed)).Select(p => p.e).OrderBy(e => e.Order).ToList();
 			if (fixedLines.Count > 0) work.Add((g, fixedLines));
 		}
 
@@ -293,8 +392,10 @@ static class Broken
 			// back home
 			string where = PutBack(doc, g, fixedLines);
 			foreach (var e in fixedLines) g.Lines.Remove(e);
+			doc.GoOnWith(Home(doc, g), fixedLines.Where(e => e.OffWith is OffWith.Mod or OffWith.Alone).Select(e => e.Raw), fixedLines.Exists(e => e.OffWith == OffWith.Alone));
 			returned += fixedLines.Count;
-			messages.Add($"BROKEN: {fixedLines.Count} fixed line(s) returned to {where}");
+			int off = fixedLines.Count(e => e.Raw != SettingsDocument.Plain(e.Raw));
+			messages.Add($"BROKEN: {fixedLines.Count} fixed line(s) returned to {where}" + (off == 0 ? "" : off == fixedLines.Count ? ", switched off" : $", {off} of them switched off"));
 		}
 
 		State.Groups.RemoveAll(g => g.Lines.Count == 0 || FindGroupMod(doc, g.Id) == null);
@@ -310,7 +411,7 @@ static class Broken
 
 	public static List<string> HomeList(string path, List<string> list, string state)
 	{
-		var doc = new SettingsDocument(path) { WithoutFiles = true };
+		var doc = new SettingsDocument(path) { OnlyTrying = true, WithoutFiles = true };
 		doc.ReplaceAll(list);
 		if (doc.FindCategory(CategoryName) == null) return list;
 		try
@@ -332,7 +433,9 @@ static class Broken
 
 	static ModCategory HomeCategory(SettingsDocument doc, BrokenGroup g) =>
 		doc.FindCategory(g.CatKey)
-		?? doc.Categories.FirstOrDefault(c => !c.Implicit && string.Equals(c.Name, g.CatName, StringComparison.OrdinalIgnoreCase));
+		?? doc.Categories.FirstOrDefault(c => !c.Implicit && string.Equals(c.Name, g.CatName, StringComparison.OrdinalIgnoreCase))
+		// a header made by AddCategory can't have every name (" : " in it)
+		?? doc.Categories.FirstOrDefault(c => !c.Implicit && string.Equals(c.Name, SettingsDocument.CleanTitle(g.CatName).Trim('-').Trim(), StringComparison.OrdinalIgnoreCase));
 
 	static ModEntry HomeMod(SettingsDocument doc, BrokenGroup g)
 	{
@@ -341,6 +444,8 @@ static class Broken
 		return HomeCategory(doc, g)?.Mods.FirstOrDefault(m => m.Title == g.ModTitle)
 		       ?? doc.AllMods.FirstOrDefault(m => m.Title == g.ModTitle && m.Category.Key != CategoryName);
 	}
+
+	static ModEntry Home(SettingsDocument doc, BrokenGroup g) => g.ModTitle != null ? HomeMod(doc, g) : HomeCategory(doc, g)?.Mods.FirstOrDefault(m => m.Untitled);
 
 	// (several mods can have the same title. Without a title it can only be the lines above the first title of the category)
 	static bool IsHome(SettingsDocument doc, BrokenGroup g, ModEntry mod) =>
@@ -397,7 +502,11 @@ static class Broken
 			if (before >= 0) doc.MoveModTo(Cat().Mods[^1].Key, Cat().Key, before);
 		}
 
-		if (Cat() == null && Mod() == null) doc.AddCategory(g.CatName);
+		if (Cat() == null && Mod() == null)
+		{
+			doc.AddCategory(g.CatName);
+			if (Cat() == null && doc.Categories.LastOrDefault(c => c.Key != CategoryName) is { } last) (g.CatKey, g.CatName) = (last.Key, last.DisplayName);
+		}
 
 		if (g.ModTitle != null && Mod() == null)
 		{
@@ -426,10 +535,24 @@ static class Broken
 		return g.CatName + " / " + (g.ModTitle ?? g.GroupTitle);
 	}
 
-	// keep the bookkeeping pointing at the right place when the user renames things
-	public static void RenamedMod(string catKey, string oldTitle, string newTitle)
+	// Which mod do the lines of each entry belong to? The document asks before mods get another title or category, and tells afterwards
+	public static List<(BrokenGroup Group, ModEntry Mod)> Homes(SettingsDocument doc) => State.Groups.Select(g => (g, Home(doc, g))).Where(x => x.Item2 != null).ToList();
+
+	public static void NowIn(BrokenGroup g, ModEntry mod)
 	{
-		foreach (var g in State.Groups.Where(g => g.CatKey == catKey && g.ModTitle == oldTitle)) g.ModTitle = newTitle;
+		if (mod.Category.Key == CategoryName) return;   // the user has put it into BROKEN: that is nobody's home
+		(g.CatKey, g.CatName, g.ModTitle) = (mod.Category.Key, mod.Category.DisplayName, mod.Untitled ? null : mod.Title);
+	}
+
+	// keep the bookkeeping pointing at the right place when the user renames things
+	public static void RenamedMod(string catKey, string oldTitle, string newTitle, SettingsDocument doc = null)
+	{
+		// (SetTitle has told those of the renamed mod already. When another one there still has the old title, only those go along that stood next
+		// to a line of the renamed one)
+		var there = doc?.FindCategory(catKey)?.Mods ?? new();
+		var its = there.Exists(m => m.Title == oldTitle) ? there.Where(m => m.Title == newTitle).SelectMany(m => m.Directives).Select(l => SettingsDocument.Plain(l.Raw)).ToHashSet() : null;
+		foreach (var g in State.Groups.Where(g => g.CatKey == catKey && g.ModTitle == oldTitle))
+			if (its == null || g.Lines.Exists(e => new[] { e.Anchor, e.Below }.Any(n => n != null && its.Contains(SettingsDocument.Plain(n))))) g.ModTitle = newTitle;
 		AlsoCalled("#" + oldTitle, "#" + newTitle);
 	}
 
@@ -455,7 +578,21 @@ static class Broken
 		// can't be read is noted, but it only counts until it can be
 		var failed = Raw(At(result.erroredLines.Except(result.leftOutLines)).Where(l => !l.FileMissing));
 		var unread = Raw(At(result.leftOutLines).Where(l => !l.FileMissing));
-		if (run == null) (State.LastPatch, State.LastPatchErrors, State.Unread) = (DateTime.Now, failed, unread);
+		if (run == null)
+		{
+			(State.LastPatch, State.LastPatchErrors, State.Unread) = (DateTime.Now, failed, unread);
+			// it says nothing about parked lines that were off with their mods, or went on when it was over already. Unless another line put the
+			// same file of the game in: that one was the trouble
+			static string Name(string raw) => SettingsDocument.Plain(raw).Trim();
+			var on = lines.Where(l => l.Active).ToList();
+			var wentIn = on.DistinctBy(SettingsDocument.TargetKey).Where(l => !l.FileMissing && !failed.Contains(l.Raw.Trim()) && !unread.Contains(l.Raw.Trim())).Select(SettingsDocument.TargetKey).ToHashSet();
+			var told = on.Concat(lines.Where(l => l.Kind == LineKind.Disabled && wentIn.Contains(SettingsDocument.TargetKey(l)))).Select(l => Name(l.Raw)).ToHashSet();
+			foreach (var e in State.Groups.SelectMany(g => g.Lines))
+			{
+				if ((e.OffWith != OffWith.No || e.JustOn) && !told.Contains(Name(e.Raw))) e.MovedAt = State.LastPatch;
+				e.JustOn = false;
+			}
+		}
 		else
 		{
 			var tried = Raw(At(run.changeList.Keys.Select(k => run.lineNumberByGamePath.GetValueOrDefault(k))

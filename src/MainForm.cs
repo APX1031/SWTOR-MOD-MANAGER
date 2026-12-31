@@ -55,7 +55,7 @@ sealed partial class MainForm : Form
 #if PUBLIC_BUILD
 		Text = "SWTOR Mod Manager " + version.Split('-')[0] + (elevated ? "" : "  (not running as administrator)");
 #else
-		Text = (Skin.Devkit ? "SWTOR MOD MANAGER  //  PM BRANCH ENGINE  —  DEVKIT, FOR INTERNAL USE ONLY" : "SWTOR Mod Manager  (DEVKIT build)")
+		Text = (Skin.Devkit ? "SWTOR MOD MANAGER " + version.Split('-')[0] + "  //  PM BRANCH ENGINE  —  DEVKIT, FOR INTERNAL USE ONLY" : "SWTOR Mod Manager " + version.Split('-')[0] + "  (DEVKIT build)")
 		       + (elevated ? "" : Skin.Devkit ? "  [NOT ELEVATED]" : "  (not running as administrator)");
 #endif
 		AutoScaleMode = AutoScaleMode.Dpi;
@@ -389,6 +389,7 @@ sealed partial class MainForm : Form
 	void EnforceLocks()
 	{
 		var remembered = doc.RememberedLines;
+		string broken = Broken.Serialize();
 		var fixedTitles = doc.ReEnableLocked();
 		if (fixedTitles.Count == 0) return;
 		try
@@ -396,11 +397,13 @@ sealed partial class MainForm : Form
 			if (watcher != null) watcher.EnableRaisingEvents = false;
 			try { doc.Save(); settingsStamp = ReadSettingsStamp(); }
 			finally { if (watcher != null) watcher.EnableRaisingEvents = true; }
+			Broken.Save();
 			logger.Warning($"Locked mod(s) were switched off in settings.txt - switched back on: {string.Join(", ", fixedTitles)}");
 		}
 		catch (Exception ex)
 		{
 			doc.RememberedLines = remembered;   // still off in the file, so still needed the next time
+			Broken.Restore(broken);
 			logger.Warning("Locked mod(s) are switched off in settings.txt and could not be switched back on: " + ex.Message);
 		}
 	}
@@ -607,7 +610,7 @@ sealed partial class MainForm : Form
 	{
 		if (isBusy) return;
 		// tried out on a copy, so that the list and the tree stay as they are until the answer
-		var trial = new SettingsDocument(doc.Path);
+		var trial = new SettingsDocument(doc.Path) { OnlyTrying = true };
 		trial.ReplaceAll(doc.Raw);
 		int moved = trial.Sort(mode, Broken.CategoryName);
 		int changed = trial.WinnerChanges(doc.Winners());
@@ -842,8 +845,20 @@ sealed partial class MainForm : Form
 		if (mod.IsNote) return;
 		bool turnOn = mod.State == ModState.Off;
 		if (!turnOn && mod.Locked) { TellLocked(mod, "switch it off"); return; }
-		string title = mod.DisplayTitle;
-		Mutate($"{(turnOn ? "Enabled" : "Disabled")}: {title}", () => doc.SetModActive(mod, turnOn) > 0);
+		Switch($"{(turnOn ? "Enabled" : "Disabled")}: {mod.DisplayTitle}", turnOn, () => doc.SetModActive(mod, turnOn));
+	}
+
+	// lines that are parked in BROKEN go with their mod, and the console says so
+	void Switch(string description, bool on, Func<int> change)
+	{
+		int parked = 0;
+		var result = Mutate(description, () =>
+		{
+			int changed = change();
+			parked = Broken.Followed;
+			return changed > 0;
+		});
+		if (result == EditResult.Saved && parked > 0) logger.Log($"BROKEN: {parked} line(s) parked there are switched {(on ? "on" : "off")} with it.");
 	}
 
 	void TellLocked(ModEntry mod, string what)
@@ -872,8 +887,7 @@ sealed partial class MainForm : Form
 	void SetCategory(ModCategory cat, bool on)
 	{
 		int locked = on ? 0 : cat.RealMods.Count(m => m.Locked);
-		Mutate($"{(on ? "Enabled" : "Disabled")} every mod in {cat.DisplayName}" + (locked > 0 ? $" except {locked} locked mod(s)" : ""), () =>
-			doc.SetModsActive(cat.RealMods.Where(m => on ? m.State != ModState.On : m.State != ModState.Off && !m.Locked), on) > 0);
+		Switch($"{(on ? "Enabled" : "Disabled")} every mod in {cat.DisplayName}" + (locked > 0 ? $" except {locked} locked mod(s)" : ""), on, () => doc.SetCategoryActive(cat, on));
 	}
 
 	void OnLineToggled(SLine line)
@@ -913,7 +927,7 @@ sealed partial class MainForm : Form
 			Mutate($"Renamed \"{old}\" to \"{SettingsDocument.CleanTitle(v)}\"", () =>
 			{
 				doc.SetTitle(mod, v, mod.Note);
-				if (!mod.Untitled) Broken.RenamedMod(catKey, oldTitle, SettingsDocument.CleanTitle(v));
+				if (!mod.Untitled) Broken.RenamedMod(catKey, oldTitle, SettingsDocument.CleanTitle(v), doc);
 				SelectAfter(mod, v);
 				return true;
 			});

@@ -7,7 +7,7 @@ A simple way to install, organise and apply File Changer–style mods for Star W
 
 ## Download
 
-**[SWTOR Mod Manager 1.0.17.zip](download/SWTOR%20Mod%20Manager%201.0.17.zip)**: click it, then click the
+**[SWTOR Mod Manager 1.0.18.zip](download/SWTOR%20Mod%20Manager%201.0.18.zip)**: click it, then click the
 download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
 then run `SWTORModManager.exe`.
 
@@ -61,23 +61,23 @@ so you can see exactly what it does, or build it yourself.
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
 
-To check that you have the genuine 1.0.17 zip, run this in PowerShell (change the path if the zip isn't in
+To check that you have the genuine 1.0.18 zip, run this in PowerShell (change the path if the zip isn't in
 your Downloads folder):
 
 ```powershell
-Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.17.zip"
+Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.18.zip"
 ```
 
-It should print `306EBA426584C761C75ADD2E4459B3C16C643568296E219E8E10705A9FED483F`. This one check covers
+It should print `C70F09DF46EEF6B7239ED752DF2FEB12B533180800BE12BDFDC6D271C9C2D01A`. This one check covers
 every file in the zip.
 
-To check that you have the genuine 1.0.17 exe, run this in PowerShell in the app's folder:
+To check that you have the genuine 1.0.18 exe, run this in PowerShell in the app's folder:
 
 ```powershell
 Get-FileHash SWTORModManager.exe
 ```
 
-It should print `CB9AC48DDD1A2DB1FCE09408010F91AEFA79FF0F2BE5092760A64C953E8AAC37`.
+It should print `C81F009A13C949E27035720EBF7DA0D43192AE7CC0AB7B475F082006E6823C32`.
 
 ## Building from source
 

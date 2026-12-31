@@ -902,6 +902,8 @@ public partial class FileReplacer
 		public string error;
 		public ulong hash;
 		public string fittedTo; // "2048x2048" when the texture was too big for the game and lost its largest level
+		public bool mustLoad;     // a texture, or a model that isn't empty
+		public bool leftUnpacked; // packing would have made it bigger
 	}
 
 	/// <summary>
@@ -936,6 +938,7 @@ public partial class FileReplacer
 			prepared.data = raw;
 			prepared.uncomprSize = (uint)raw.Length;
 			prepared.storedSize = prepared.uncomprSize;
+			prepared.mustLoad = raw.AsSpan().StartsWith("DDS "u8) || raw.AsSpan().StartsWith("GAWB"u8) && !IsEmptiedModel(raw);
 
 			// this will fail for replacehash dependents, but will anyone ever need that?
 			prepared.isDependent = DependentExtensions.Contains(Helpers.GetFullExtension(prepared.displayName));
@@ -945,6 +948,14 @@ public partial class FileReplacer
 				int level = highCompressionHashes.Contains(fileEntry.hash) ? 22 : compressionLevel;
 				prepared.data = Helpers.Compress(raw, level);
 				prepared.storedSize = (uint)prepared.data.Length;
+
+				// MOD MANAGER: like the game's own files that can't be packed (see WriteEntry)
+				if (prepared.mustLoad && prepared.storedSize > prepared.uncomprSize)
+				{
+					prepared.data = raw;
+					prepared.storedSize = prepared.uncomprSize;
+					prepared.leftUnpacked = true;
+				}
 			}
 		}
 		catch (Exception exception)
@@ -954,6 +965,21 @@ public partial class FileReplacer
 		}
 
 		return prepared;
+	}
+
+	/// <summary>
+	/// MOD MANAGER: a model that is there to show nothing: no triangles, or a single one (that is how the known ones are made).
+	/// </summary>
+	internal static bool IsEmptiedModel(ReadOnlySpan<byte> file)
+	{
+		if (file.Length < 0x60 || !file.StartsWith("GAWB"u8)) return false;
+		if (BitConverter.ToInt32(file[0x14..]) == 2) return false;   // a skeleton: never has triangles, and characters need it
+		int meshes = BitConverter.ToUInt16(file[0x18..]);
+		ulong at = BitConverter.ToUInt64(file[0x58..]);
+		if (meshes > 0 && (at > (ulong)file.Length || at + 64ul * (ulong)meshes > (ulong)file.Length)) return false;
+		long indices = 0;
+		for (int i = 0; i < meshes; i++) indices += BitConverter.ToUInt32(file[((int)at + 64 * i + 28)..]);
+		return indices <= 3;
 	}
 
 	// Another program briefly holding the archive (antivirus scanning it, Steam, a backup or
@@ -1107,9 +1133,17 @@ public partial class FileReplacer
 		uint uncomprSize = file.uncomprSize;
 
 		// MOD MANAGER: replacements written into a bigger original's slot have come up invisible in game (hair
-		// models), so a texture that just got smaller always gets a new entry instead.
+		// models), so a texture or a model that is smaller than that slot always gets a new entry instead.
+		// MOD MANAGER: the reason is a check in both clients (MYP::AsyncHandler): a file isn't loaded at all when its stored size in
+		// the table is larger than its unpacked size, and none of the game's own files is like that. A small file in the place of
+		// a much bigger one ends up like that, because the filler counts as stored. The DirectX 12 client hung at the character
+		// select when 1,471 icons were stored that way (2026-12-25). Emptied models still go there: they are meant to be invisible.
+		// One that can't be packed needs a new place as well: its table entry has to say that it is stored unpacked.
+		bool refusedInOldPlace = file.mustLoad && (uncomprSize < fileEntry.storedSize || file.leftUnpacked);
+
 		if (!file.isDependent
 			&& file.fittedTo == null
+			&& !refusedInOldPlace
 			&& storedSize <= fileEntry.storedSize)
 		{
 			if (fileEntry.compressionType == 1 && storedSize + 8 <= fileEntry.storedSize)
@@ -1170,7 +1204,7 @@ public partial class FileReplacer
 		bw.Write(uncomprSize);
 		bw.Write(fileEntry.hash);
 		bw.Write(0xDEADBEEF);
-		bw.Write(fileEntry.compressionType);
+		bw.Write(file.leftUnpacked ? (ushort)0 : fileEntry.compressionType);
 		appendState.appendPos = bw.BaseStream.Position;
 		appendState.remainingSlots--;
 		appendState.newEntriesAppended++;

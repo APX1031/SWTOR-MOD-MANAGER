@@ -335,7 +335,7 @@ sealed partial class MainForm
 
 	static Dictionary<string, (ModState State, string Lines)> ModsOf(List<string> list)
 	{
-		var trial = new SettingsDocument(AppPaths.SettingsPath) { WithoutFiles = true };
+		var trial = new SettingsDocument(AppPaths.SettingsPath) { OnlyTrying = true, WithoutFiles = true };
 		trial.ReplaceAll(list);
 		return ModsOf(trial);
 	}

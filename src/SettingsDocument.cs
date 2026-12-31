@@ -70,7 +70,8 @@ sealed class ModEntry
 	public bool Untitled => TitleIndex < 0;
 	// locked: always on. Stored as a "## MOD MANAGER: LOCKED" comment inside the mod's block, so it moves,
 	// renames and undoes with the mod; the File Changer ignores ## lines.
-	public bool Locked => !IsNote && Extra.Any(l => SettingsDocument.IsLockLine(l.Raw));
+	public bool Locked => !IsNote && HasLock;
+	public bool HasLock => Extra.Any(l => SettingsDocument.IsLockLine(l.Raw));   // (also when all of its lines are parked in BROKEN)
 	public bool IsNote => Directives.Count == 0;
 	public int ActiveCount => Directives.Count(d => d.Active);
 	public int Missing => Directives.Count(d => d.Active && d.FileMissing);
@@ -119,6 +120,7 @@ sealed class SettingsDocument
 
 	public string Path { get; }
 	public bool WithoutFiles { get; init; }   // only the lines matter: nobody looks whether their files are there, which takes most of the time
+	public bool OnlyTrying { get; init; }   // a copy that is thrown away again: what moves in it doesn't move for BROKEN
 	public List<string> Raw { get; private set; } = new();
 	public SLine[] Lines { get; private set; } = Array.Empty<SLine>();
 	public List<ModCategory> Categories { get; } = new();
@@ -629,7 +631,7 @@ sealed class SettingsDocument
 		if (title.Length == 0) title = CleanTitle(mod.DisplayTitle.Replace("·", "-"));
 		if (mod.Untitled) Raw.Insert(mod.Start, TitleLine(title, note));
 		else Raw[mod.TitleIndex] = TitleLine(title, note);
-		ReparseMoved(AllMods);
+		ReparseNamed(AllMods);
 	}
 
 	public void RenameCategory(ModCategory cat, string name)
@@ -806,7 +808,7 @@ sealed class SettingsDocument
 			o.AddRange(footer);
 		}
 		Raw = o;
-		ReparseMoved(cats.SelectMany(c => c.Mods).Select(m => m.Mod));
+		ReparseNamed(cats.SelectMany(c => c.Mods).Select(m => m.Mod));
 	}
 
 	// index = position in the target category's current mod list to insert before (int.MaxValue = end)
@@ -1021,11 +1023,36 @@ sealed class SettingsDocument
 	// several mods with one parse at the end: with a long settings.txt, one per mod adds up to half a minute
 	public int SetModsActive(IEnumerable<ModEntry> mods, bool active)
 	{
+		var these = mods.ToHashSet();
+		return Switch(these, active, true, (mod, _) => mod != null && these.Contains(mod));
+	}
+
+	// Every mod in a category, except that locked ones stay on. Also one that has all its lines in BROKEN
+	public int SetCategoryActive(ModCategory cat, bool active) =>
+		Switch(cat.RealMods.Where(m => active ? m.State != ModState.On : m.State != ModState.Off && !m.Locked).ToHashSet(), active, false, (mod, home) => home == cat && (active || mod?.HasLock != true));
+
+	// lines that are parked in BROKEN are switched with their mod, except when their entry there is switched itself
+	int Switch(HashSet<ModEntry> mods, bool active, bool clicked, Func<ModEntry, ModCategory, bool> parkedToo)
+	{
 		var its = mods.Where(m => m.Directives.Any(d => d.Active != active)).Select(m => (Mod: m, Remembered: Memory.GetValueOrDefault(m.MemoryKey))).ToList();
-		Forget(its.Select(i => i.Mod).ToList());
-		int changed = its.Sum(i => SwitchLines(i.Mod, active, i.Remembered));
+		// nothing remembered, or all of that is on already: then every line goes on (see SwitchLines)
+		bool All(ModEntry m) => Memory.GetValueOrDefault(m.MemoryKey)?.Select(Plain).ToHashSet() is not { } back || !m.Directives.Any(d => !d.Active && back.Contains(Plain(d.Raw)));
+		var parked = Broken.SwitchParked(this, active, (entry, mod, home) => !mods.Contains(entry) && parkedToo(mod, home), All);
+		Forget(its.Select(i => i.Mod).Union(parked.Homes).ToList());
+		int changed = Broken.Followed + its.Sum(i => SwitchLines(i.Mod, active, i.Remembered, parked, clicked));
 		if (changed > 0) Reparse();
 		return changed;
+	}
+
+	// Lines are back from BROKEN in a mod that is off. They were switched off with it, so they go on with it too. alone: none of its others was on then
+	public void GoOnWith(ModEntry mod, IEnumerable<string> lines, bool alone)
+	{
+		if (mod == null) return;
+		var its = PlainLines(mod);
+		var too = lines.Select(Plain).Where(its.Contains).ToList();
+		if (too.Count == 0) return;
+		if (Memory.TryGetValue(mod.MemoryKey, out var entry) && About(mod, entry)) Memory[mod.MemoryKey] = entry.Union(too).ToList();
+		else if (alone) Memory[mod.MemoryKey] = too;
 	}
 
 	public static string Plain(string raw) => raw.TrimStart(';').TrimStart();
@@ -1104,49 +1131,66 @@ sealed class SettingsDocument
 
 	// Reparse after mods got another title, category or place, or were removed.
 	// mods: as they were before, in the order they have now.
-	void ReparseMoved(IEnumerable<ModEntry> mods)
+	List<ModEntry> ReparseMoved(IEnumerable<ModEntry> mods)
 	{
 		var before = mods.ToList();
-		ReparseMoved(before, () => AllMods.Select(m => m.Directives.Count).SequenceEqual(before.Select(m => m.Directives.Count)) ? AllMods.ToList() : null);
+		return ReparseMoved(before, () => AllMods.Select(m => m.Directives.Count).SequenceEqual(before.Select(m => m.Directives.Count)) ? AllMods.ToList() : null);
+	}
+
+	// The same after a change that can also give mods another title or category: their lines in BROKEN stay theirs
+	void ReparseNamed(IEnumerable<ModEntry> mods)
+	{
+		var before = mods.ToList();
+		var parked = OnlyTrying ? new() : Broken.Homes(this);
+		if (ReparseMoved(before) is not { } now) return;
+		foreach (var (group, mod) in parked)
+			if (before.IndexOf(mod) is >= 0 and var i) Broken.NowIn(group, now[i]);
 	}
 
 	// Reparse, and what a mod remembers while it is off goes with it, whatever its title, category or number is afterwards.
 	// before: the mods that are still there. find: the same ones in the new list, or null if there is no telling which is which.
-	void ReparseMoved(List<ModEntry> before, Func<List<ModEntry>> find)
+	List<ModEntry> ReparseMoved(List<ModEntry> before, Func<List<ModEntry>> find)
 	{
 		var own = before.Select(m => Memory.TryGetValue(m.MemoryKey, out var lines) && About(m, lines) ? lines : null).ToList();
 		Forget(AllMods.Except(before).ToList());   // the removed ones
 		Reparse();
 		var now = find();
-		if (now == null) { PlaceEntries(); return; }
+		if (now == null) { PlaceEntries(); return null; }
 		var moved = Enumerable.Range(0, now.Count).Where(i => now[i].MemoryKey != before[i].MemoryKey).ToList();
 		Forget(moved.Select(i => now[i]).Concat(AllMods.Except(now)).ToList());   // the new ones have nothing to remember yet
 		foreach (int i in moved)
 			if (own[i] != null) Memory[now[i].MemoryKey] = own[i];
+		return now;
 	}
 
-	int SwitchLines(ModEntry mod, bool active, List<string> remembered)
+	int SwitchLines(ModEntry mod, bool active, List<string> remembered, ParkedLines parked, bool clicked)
 	{
 		int changed = 0;
 		if (!active)
 		{
 			var on = mod.Directives.Where(d => d.Active).Select(d => d.Raw).ToList();
-			// alternatives (several lines for one target, only one on) come back the same way
-			if (on.Count < mod.Directives.Count) Memory[mod.MemoryKey] = on;
+			// alternatives (several lines for one target, only one on) come back the same way. (one that is off can also be in BROKEN)
+			if (on.Count < mod.Directives.Count || parked.Some.Contains(mod)) Memory[mod.MemoryKey] = on;
 			foreach (var d in mod.Directives) changed += SetLineActive(d, false);
 		}
 		else
 		{
 			// a set: a list would have to be searched for every line, half a minute with 56,000 of them
 			var back = remembered?.Select(Plain).ToHashSet() ?? new();
-			foreach (var d in mod.Directives.Where(d => back.Contains(Plain(d.Raw)))) changed += SetLineActive(d, true);
-			if (changed == 0)
+			var its = mod.Directives.Where(d => back.Contains(Plain(d.Raw))).ToList();
+			foreach (var d in its) changed += SetLineActive(d, true);
+			if (changed == 0 && !(its.Count > 0 && parked.Some.Contains(mod)))   // (a remembered line in BROKEN went on, and those here are on already)
 			{
 				// nothing remembered: turn lines on, but only the first line per target, since the
 				// File Changer only ever applies the first one anyway
-				var targets = new HashSet<string>(mod.Directives.Where(d => d.Active).Select(d => d.Verb + " " + d.Target));
-				foreach (var d in mod.Directives)
-					if (!d.Active && targets.Add(d.Verb + " " + d.Target)) changed += SetLineActive(d, true);
+				void Rest(Func<string, bool> free)
+				{
+					var targets = new HashSet<string>(mod.Directives.Where(d => d.Active).Select(d => d.Verb + " " + d.Target));
+					foreach (var d in mod.Directives)
+						if (!d.Active && free(d.Verb + " " + d.Target) && targets.Add(d.Verb + " " + d.Target)) changed += SetLineActive(d, true);
+				}
+				Rest(target => !parked.Taken.Contains((mod, target)));   // no other choice beside one that is on in BROKEN
+				if (clicked && changed == 0 && mod.ActiveCount == 0 && !parked.Homes.Contains(mod)) Rest(_ => true);   // but a click on a mod that is off does something
 			}
 		}
 		return changed;
