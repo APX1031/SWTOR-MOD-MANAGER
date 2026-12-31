@@ -259,6 +259,7 @@ sealed class SectionCaption : MmControl
 		using (var b = new SolidBrush(Accent)) g.FillRectangle(b, 0, 0, Width, S(3));
 		int x = S(12);
 		TextRenderer.DrawText(g, Index, indexFont, new Rectangle(x, S(3), S(40), Height - S(3)), Accent, Line);
+		if (Index.Length == 0) x -= S(34);   // no number: the title starts where it would be
 		int tw = TextRenderer.MeasureText(g, Title, titleFont, Size.Empty, TextFormatFlags.NoPadding).Width;
 		TextRenderer.DrawText(g, Title, titleFont, new Rectangle(x + S(34), S(3), tw + S(4), Height - S(3)), Accent, Line);
 		TextRenderer.DrawText(g, Info, infoFont, new Rectangle(x + S(44) + tw, S(3), Width - x - S(50) - tw, Height - S(3)), Skin.Dim, Line);

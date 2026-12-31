@@ -17,6 +17,7 @@ namespace ModManager;
 //                                   |  [03] SELECTED  (card + the mod's replace lines)
 //                                   |  [04] CONSOLE
 //          footer
+// The parts are three tabs, with ENVIRONMENT as the third: see MainForm.Environment.cs
 sealed partial class MainForm : Form
 {
 	readonly SettingsDocument doc = new(AppPaths.SettingsPath);
@@ -36,7 +37,7 @@ sealed partial class MainForm : Form
 	readonly LinesView lines;
 	readonly FlowLayoutPanel modActions;
 	readonly LogConsole console;
-	readonly SplitContainer bodySplit, rightSplit;
+	readonly SplitContainer bodySplit;
 	readonly DropOverlay dropOverlay;
 	readonly ContextMenuStrip modMenu, catMenu;
 	readonly System.Windows.Forms.Timer searchTimer = new() { Interval = 250 };
@@ -44,6 +45,17 @@ sealed partial class MainForm : Form
 	readonly System.Windows.Forms.Timer filesTimer = new() { Interval = 1500 };
 
 	int S(int v) => (int)Math.Round(v * DeviceDpi / 96f);
+
+	// The tabs (MainForm.Environment.cs)
+	enum Page { Library, Deck, Environment }
+	string makingSkies = null;   // the ENVIRONMENT tab is writing into files\ right now, and this is what the patch button says meanwhile
+	partial void ShowPage(Page page);
+	partial void PagesShown();
+	partial void PagesClosing(CloseReason why, ref bool wait);
+	partial void PageKeys(Keys keys, ref bool done);
+	partial void UpdateTabs(string readouts);
+	partial void LookAtEnvironment(bool gameClosedNow);
+	partial void TestStyle(CreateParams p);   // EnvironmentTest.cs
 
 	readonly string[] startupImports;
 
@@ -210,20 +222,10 @@ sealed partial class MainForm : Form
 		deckPanel.Controls.Add(deckCaption);
 
 		// ---- splits
-		rightSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, BackColor = Skin.Bg, SplitterWidth = S(6), FixedPanel = FixedPanel.Panel2 };
-		rightSplit.Panel1.Controls.Add(selected);
-		rightSplit.Panel2.Controls.Add(consolePanel);
-		var right = new Panel { Dock = DockStyle.Fill, BackColor = Skin.Bg };
-		var deckGap = new Panel { Dock = DockStyle.Top, Height = S(6), BackColor = Skin.Bg };
-		right.Controls.Add(rightSplit);
-		right.Controls.Add(deckGap);
-		right.Controls.Add(deckPanel);
-
 		bodySplit = new SplitContainer { Dock = DockStyle.Fill, BackColor = Skin.Bg, SplitterWidth = S(6), FixedPanel = FixedPanel.Panel1 };
-		bodySplit.Panel1.Controls.Add(library);
-		bodySplit.Panel2.Controls.Add(right);
 		var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(S(8)), BackColor = Skin.Bg };
-		body.Controls.Add(bodySplit);
+		foreach (var c in new[] { libraryCaption, selectedCaption, consoleCaption, deckCaption }) c.Index = "";   // the tabs have the numbers
+		BuildPages(body, library, selected, deckPanel, consolePanel);
 
 		dropOverlay = new DropOverlay { Dock = DockStyle.Fill };
 		header.Visible = hazard.Visible = Skin.Devkit;   // the plain themes drop the DEVKIT chrome
@@ -280,7 +282,7 @@ sealed partial class MainForm : Form
 	protected override void OnLoad(EventArgs e)
 	{
 		base.OnLoad(e);
-		if (ui.Bounds is { Length: 4 })
+		if (!ShotMode && ui.Bounds is { Length: 4 })
 		{
 			var r = new Rectangle(ui.Bounds[0], ui.Bounds[1], ui.Bounds[2], ui.Bounds[3]);
 			if (Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(r))) { StartPosition = FormStartPosition.Manual; Bounds = r; }
@@ -295,9 +297,6 @@ sealed partial class MainForm : Form
 
 		bodySplit.Panel1MinSize = S(340);
 		bodySplit.SplitterDistance = Math.Clamp(ui.LibraryWidth > 0 ? ui.LibraryWidth : S(560), S(340), Math.Max(S(340), bodySplit.Width - S(560)));
-		rightSplit.Panel2MinSize = S(90);
-		int consoleH = ui.ConsoleHeight > 0 ? ui.ConsoleHeight : S(200);
-		rightSplit.SplitterDistance = Math.Max(S(160), rightSplit.Height - consoleH - rightSplit.SplitterWidth);
 
 		logger.Log("SWTOR Mod Manager " + version + "  //  PM branch engine");
 #if PUBLIC_BUILD
@@ -345,13 +344,14 @@ sealed partial class MainForm : Form
 		filesTimer.Tick += (_, _) =>
 		{
 			filesTimer.Stop();
-			if (isBusy) { filesTimer.Start(); return; }
+			if (isBusy || makingSkies != null) { filesTimer.Start(); return; }
 			doc.ScanFilesFolder();
 			doc.Reparse();
 			RebuildTree();
 			ReturnFixedBroken();
 		};
 		ReturnFixedBroken();
+		PagesShown();
 
 		if (startupImports.Length > 0) BeginInvoke(new Action(() => Import(startupImports)));
 	}
@@ -1218,6 +1218,7 @@ sealed partial class MainForm : Form
 		// a drop can still arrive while an import dialog is open (WM_DROPFILES reaches the main window)
 		if (importing) { logger.Warning("Finish the import that is open first, then drop the next mods."); return; }
 		importing = true;
+		ShowPage(Page.Library);   // that is where they show up
 		try { ImportCore(paths); }
 		finally { importing = false; }
 	}
@@ -1344,6 +1345,7 @@ sealed partial class MainForm : Form
 		{
 			var cp = base.CreateParams;
 			if (elevated) cp.ExStyle |= 0x00000010;   // WS_EX_ACCEPTFILES
+			TestStyle(cp);
 			return cp;
 		}
 	}
@@ -1397,15 +1399,17 @@ sealed partial class MainForm : Form
 		};
 		header.Invalidate();
 
+		string readouts = null;
 		if (!Skin.Devkit && deckCaption != null)
 		{
 			// plain themes have no header: the same readouts go on the patch deck's caption line
 			int on = doc.AllMods.Count(m => m.State is ModState.On or ModState.Partial), all = doc.AllMods.Count(m => !m.IsNote);
 			string swapText = swap == null || !ui.FastSwap ? "fast swap off" : swap.State.ForceCheckNext ? "full launcher check next" : "fast swap " + swap.Describe().ToLowerInvariant();
-			deckCaption.Info = $"Launcher {(launcherRunning ? "running" : "not running")}  ·  game {(gameRunning ? "running" : "not running")}  ·  {swapText}  ·  {on} of {all} mods on"
+			readouts = deckCaption.Info = $"Launcher {(launcherRunning ? "running" : "not running")}  ·  game {(gameRunning ? "running" : "not running")}  ·  {swapText}  ·  {on} of {all} mods on"
 			                   + (fileChangerOpen ? "  ·  close the File Changer to patch" : "");
 			deckCaption.Invalidate();
 		}
+		UpdateTabs(readouts);
 	}
 
 	void ShowAbout()
@@ -1443,6 +1447,9 @@ sealed partial class MainForm : Form
 
 	protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
 	{
+		bool done = false;
+		PageKeys(keyData, ref done);
+		if (done) return true;
 		if (keyData == Keys.F5) { RefreshFromDisk(announce: true); return true; }
 		if (keyData == (Keys.Control | Keys.Z) && ActiveControl is not TextBoxBase && ActiveControl is not ComboBox)
 		{
@@ -1461,13 +1468,15 @@ sealed partial class MainForm : Form
 				"Still working", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			return;
 		}
+		bool wait = false;
+		PagesClosing(e.CloseReason, ref wait);
+		if (wait) { e.Cancel = true; return; }
 		StopSync();
 		ClosePatching();
 		ui.Maximized = WindowState == FormWindowState.Maximized;
 		var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
 		ui.Bounds = new[] { b.X, b.Y, b.Width, b.Height };
 		ui.LibraryWidth = bodySplit.SplitterDistance;
-		ui.ConsoleHeight = rightSplit.Panel2.Height;
 		ui.Save();
 		base.OnFormClosing(e);
 	}

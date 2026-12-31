@@ -15,9 +15,15 @@ and applies them when the launcher is ready to play.
 1. Unzip the download into its own folder, **on the same drive as SWTOR** (this makes starts much faster).
 2. Run **SWTORModManager.exe** and click **Yes** when Windows asks for administrator permission.
    It needs this to work with the SWTOR launcher.
-3. Click **Game folder not set** (top right) and pick your SWTOR folder, the one with `launcher.exe` in it.
+3. On the **Patch deck** tab, click **Game folder not set** and pick your SWTOR folder, the one with `launcher.exe` in it.
 
-**Optional:** in **Options**, the **Login** tab saves your account so **Open launcher** can sign you in. Passwords
+**The window has three tabs:**
+- **Mod library**: your mods. Install them, switch them on or off and sort them.
+- **Patch deck**: everything for playing, like **Open launcher**, **Apply mods**, **Options** and **Tools ▾**, and the
+  console, which shows what the manager is doing.
+- **Environment**: time of day and weather, if you have the mod for it (section 9).
+
+**Optional:** in **Options** (on the **Patch deck** tab), the **Login** tab saves your account so **Open launcher** can sign you in. Passwords
 are encrypted and stay on your PC. The **Appearance** tab switches between dark, light and gold themes.
 
 ---
@@ -25,7 +31,7 @@ are encrypted and stay on your PC. The **Appearance** tab switches between dark,
 ## 2. Play with mods
 
 1. Open **SWTOR Mod Manager first**, and keep it open while you play.
-2. Leave **Auto-patch on PLAY ready** on. Turn on **Auto-click PLAY** if you want the game to start by itself.
+2. On the **Patch deck** tab, leave **Auto-patch on PLAY ready** on. Turn on **Auto-click PLAY** if you want the game to start by itself.
 3. Click **Open launcher** and log in.
 4. When the PLAY button turns ready, your mods are applied automatically. Then click PLAY.
 
@@ -69,7 +75,7 @@ You find these with the free **Jedipedia File Reader**.
 
 You need two node names: the item **you're wearing**, and the item you **want it to look like**.
 
-1. In the manager, **Tools ▾ → Extract a node**. Paste the node name of the item you **want it to look like**.
+1. On the manager's **Patch deck** tab, choose **Tools ▾ → Extract a node**. Paste the node name of the item you **want it to look like**.
    The `.node` file is saved and its folder opens.
 2. **Drag that `.node` file onto the manager window.**
 3. In **Game path / node**, paste the node name of the item **you're wearing**.
@@ -79,7 +85,7 @@ Repeat for each armor piece (head, chest, hands, and so on).
 
 ### Step 2b: Change a texture, model or sound
 
-1. In the manager, **Tools ▾ → Extract a file**. Paste the file path. The original file is saved and its folder
+1. On the manager's **Patch deck** tab, choose **Tools ▾ → Extract a file**. Paste the file path. The original file is saved and its folder
    opens.
 2. Edit it and save it **in the same format**. For textures, use an image editor that can open and save `.dds`
    files. Give your file a **new, unique name** (for example `myname_red_saber_d.dds`), so it can't clash with
@@ -231,7 +237,31 @@ answer from you, the button says **Sync !**.
 
 ---
 
-## 9. If something goes wrong
+## 9. Time of day and weather (Environment)
+
+The **Environment** tab gives the planets a time of day and weather. It only works with the **Day/Night & Weather** mod.
+That's a separate mod in beta, and it doesn't come with the mod manager.
+
+**If you have the mod:**
+
+1. Close the manager and run the mod's own installer. It asks for your File Changer folder: choose this manager's folder,
+   the one with `SWTORModManager.exe` in it. If it suggests another folder first, click **No**. The mod also needs Python 3,
+   and its installer tells you if that's missing.
+2. Open the manager, go to **Environment** and click **Start**. It asks because the mod's scripts run with administrator
+   rights. Only start them if you got the mod from its developer. It asks again if the scripts change.
+3. Click **RNG** to roll new skies for all planets. Or choose a time of day and a weather in the list, then click
+   **Generate**.
+4. Your new skies go into the game like your other mods: the next time you play, or when you click **Apply mods**.
+
+- **Lock** keeps a planet as it is when you roll. **On** switches the mod off for a planet, so it looks like the normal game.
+- **Odds** sets how often each kind of weather comes up.
+- While skies are being made, patching and Sync wait, so don't click PLAY yet. **Stop** ends it after the current planet.
+- Skies can't change while you play, only when the game starts.
+- The mod's own panel still works. Only one of the two can make skies at a time.
+
+---
+
+## 10. If something goes wrong
 
 | Problem | Fix |
 |---|---|
@@ -245,13 +275,14 @@ answer from you, the button says **Sync !**.
 | "Waiting for a game file" | Another program is using a game file. Don't click PLAY yet. The manager keeps trying, and the message goes away once it's done. |
 | The console says **mod file(s) left out** | Another program was using those files. Close it, and they're added the next time you play. |
 | The button says **Sync !** | It's waiting for you. Click **Sync ▾** to see why, then **Sync now**. |
+| **Environment** says Python or a package is missing | Install Python 3 from python.org with **Add python.exe to PATH** ticked. Then open a terminal, run `python -m pip install numpy pillow`, and click **Try again**. |
 | Can't log in | **Tools ▾ → Login troubleshooter**. |
 
 If you need help, include your latest log file (**Logs**, bottom of the window).
 
 ---
 
-## 10. Uninstall
+## 11. Uninstall
 
 Close the game while the manager is still open, so the original game files go back. Then close the manager and
 delete its folder.

@@ -174,7 +174,7 @@ sealed partial class MainForm
 
 	async Task SyncByItselfAsync()
 	{
-		if (!sync.Auto || sync.Folder == null || sync.Last == null || syncStop != null || isBusy || patchStarting || !IsWindowEnabled(Handle)) return;
+		if (!sync.Auto || sync.Folder == null || sync.Last == null || syncStop != null || isBusy || patchStarting || makingSkies != null || !IsWindowEnabled(Handle)) return;
 		var stamp = ReadSettingsStamp();
 		bool changed = stamp != syncedStamp && DateTime.UtcNow - stamp.Item1 > TimeSpan.FromSeconds(90);   // (let the user finish first)
 		if (Environment.TickCount64 < syncNext)
@@ -186,7 +186,7 @@ sealed partial class MainForm
 				syncLook = Environment.TickCount64 + 60000;
 				var engine = NewSync();
 				try { if ((await Task.Run(engine.News)).Count == 0) return; } catch { return; }
-				if (IsDisposed || syncStop != null || isBusy || patchStarting) return;
+				if (IsDisposed || syncStop != null || isBusy || patchStarting || makingSkies != null) return;
 			}
 		}
 		syncNext = Environment.TickCount64 + 10 * 60000;
@@ -256,7 +256,7 @@ sealed partial class MainForm
 		if (plan.Takes.Count > 0 || plan.ListChanges)
 		{
 			bool told = false;
-			while (isBusy || patchStarting || guardInFlight || SwapOutPending || !IsWindowEnabled(Handle) || await GameOrLauncherOpenAsync())
+			while (isBusy || patchStarting || makingSkies != null || guardInFlight || SwapOutPending || !IsWindowEnabled(Handle) || await GameOrLauncherOpenAsync())
 			{
 				if (!told) logger.Log($"SYNC: new mods from {with} are ready. They go in once the game and the launcher are closed.");
 				told = true;

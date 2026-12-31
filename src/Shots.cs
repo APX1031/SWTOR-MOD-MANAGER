@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace ModManager;
 
-// --shots <dir> --root <sandbox>: renders the main window once per theme to PNGs (DEVKIT build only).
+// --shots <dir> --root <sandbox>: renders every tab of the main window in every theme to PNGs (DEVKIT build only).
 // Runs the UI on a worker thread with patching, drag-drop and FAST SWAP switched off.
 static class Shots
 {
@@ -26,7 +26,7 @@ static class Shots
 					MainForm.ShotModeAll = true;
 					using var f = new MainForm(Array.Empty<string>());
 					f.StartPosition = FormStartPosition.Manual;
-					f.Location = new Point(0, 0);
+					f.Location = MainForm.OffScreen;
 					f.Size = new Size(1500, 900);
 					f.ShowInTaskbar = false;
 					f.Opacity = 0.01;   // invisible on screen, still rendered
@@ -34,9 +34,34 @@ static class Shots
 					Pump(2500);
 					f.PrepareShot();
 					Pump(800);
-					using var bmp = new Bitmap(f.Width, f.Height);
-					f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
-					bmp.Save(Path.Combine(dir, "theme_" + theme.Id + ".png"), ImageFormat.Png);
+					foreach (string tab in f.ShotTabs)
+					{
+						f.ShotTab(tab);
+						for (int i = 0; i < 100 && !f.ShotTabReady; i++) Pump(100);
+						Pump(400);
+						using var bmp = new Bitmap(f.Width, f.Height);
+						f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
+						bmp.Save(Path.Combine(dir, "theme_" + theme.Id + "_" + tab + ".png"), ImageFormat.Png);
+					}
+					// the smallest window it can be
+					f.Size = f.MinimumSize;
+					Pump(300);
+					using (var small = new Bitmap(f.Width, f.Height))
+					{
+						f.DrawToBitmap(small, new Rectangle(Point.Empty, f.Size));
+						small.Save(Path.Combine(dir, "theme_" + theme.Id + "_small.png"), ImageFormat.Png);
+					}
+					if (f.ShotOdds() is Form odds)
+						using (odds)
+						{
+							odds.Opacity = 0.01;
+							(odds.StartPosition, odds.Location) = (FormStartPosition.Manual, MainForm.OffScreen);
+							odds.Show(f);
+							Pump(200);
+							using var bmp = new Bitmap(odds.Width, odds.Height);
+							odds.DrawToBitmap(bmp, new Rectangle(Point.Empty, odds.Size));
+							bmp.Save(Path.Combine(dir, "theme_" + theme.Id + "_odds.png"), ImageFormat.Png);
+						}
 					f.Close();
 				}
 				catch (Exception ex) { File.AppendAllText(Path.Combine(dir, "errors.txt"), theme.Id + ": " + ex + "\r\n"); }

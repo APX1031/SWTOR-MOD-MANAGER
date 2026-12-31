@@ -164,6 +164,7 @@ sealed partial class MainForm
 		btnLauncher.EnabledChanged += (_, _) => deck.Invalidate();
 		deck.Controls.AddRange(new Control[] { applyButton, progressBar, summary, chkAutoPatch, chkAutoClick, chkBackup, chkChime, chkFastSwap, btnLauncher, cmbLoginProfile, btnRestore, btnFixStuck, btnOptions, btnTools, installLabel });
 		deck.Resize += (_, _) => LayoutDeck(deck);
+		deck.VisibleChanged += (_, _) => { if (deck.Visible) LayoutDeck(deck); };   // on a hidden tab every button counts as hidden
 		toolsMenu = BuildToolsMenu();
 		return deck;
 	}
@@ -516,7 +517,9 @@ sealed partial class MainForm
 			else gameRunning = state.game;
 			if (state.game) gameClosed = false;
 			// not in the middle of a run: two threads would be moving the same archives
-			if (gameClosed && !isBusy) { gameClosed = false; OnGameClosed(); }
+			bool closedNow = gameClosed && !isBusy;
+			if (closedNow) { gameClosed = false; OnGameClosed(); }
+			LookAtEnvironment(closedNow);
 			justOpened = false;
 			UpdatePatchStatus();
 			UpdateChangeButtonState();
@@ -621,7 +624,16 @@ sealed partial class MainForm
 
 	async Task AutoPatchTriggered(string reason)
 	{
-		if (isBusy || patchStarting || patchedThisCycle) return;
+		if (isBusy || patchStarting || patchedThisCycle || waitsForSkies) return;
+		if (makingSkies != null)
+		{
+			waitsForSkies = true;
+			logger.Log(reason + " - the skies are finished first, then the mods go in. Don't press PLAY before that.");
+			try { while (makingSkies != null) await Task.Delay(200); }
+			finally { waitsForSkies = false; }
+			// the launcher or the game may be another one by now
+			if (IsDisposed || isBusy || patchStarting || patchedThisCycle || !launcherRunning || gameRunning) return;
+		}
 		if (fileChangerOpen)
 		{
 			logger.Warning(reason + " - NOT patching: the File Changer is open, close it first.");
@@ -821,7 +833,7 @@ sealed partial class MainForm
 		overlay = new LauncherOverlay();
 		overlay.ApplyClicked += async (_, _) =>
 		{
-			if (isBusy || patchStarting) return;   // clicked twice: it would vanish during the run, and PLAY lies under it
+			if (isBusy || patchStarting || waitsForSkies) return;   // clicked twice: it would vanish during the run, and PLAY lies under it
 			await AutoPatchTriggered("Apply Mods pressed on the launcher overlay");
 			HideOverlay();
 		};
@@ -837,7 +849,7 @@ sealed partial class MainForm
 
 	async void readyWatchTimer_Tick(object sender, EventArgs e)
 	{
-		if (isBusy || patchStarting || patchedThisCycle || !launcherRunning || fileChangerOpen) return;
+		if (isBusy || patchStarting || patchedThisCycle || !launcherRunning || fileChangerOpen || makingSkies != null) return;
 		if (AutoPatchWaits && !(repairing && !gameRunning)) return;
 
 		IntPtr launcher = FindLauncherWindow(out uint launcherPid);
@@ -1001,7 +1013,13 @@ sealed partial class MainForm
 	{
 		if (isBusy) return;
 		applyButton.Sub = "";
-		if (fileChangerOpen)
+		if (makingSkies != null)
+		{
+			applyButton.Enabled = false;
+			applyButton.Text = "APPLY MODS";
+			applyButton.Sub = makingSkies;
+		}
+		else if (fileChangerOpen)
 		{
 			applyButton.Enabled = false;
 			applyButton.Text = "APPLY MODS";
@@ -1098,10 +1116,13 @@ sealed partial class MainForm
 	// the first - two patchers on the same archives (log 2026-12-16 18:51:21 / 18:51:23).
 	bool patchStarting;
 
+	bool waitsForSkies;   // an automatic patch is due, as soon as the skies are made
+
 	async Task RunPatchAsync()
 	{
-		if (isBusy || patchStarting) return;
+		if (isBusy || patchStarting || makingSkies != null) return;
 		patchStarting = true;
+		ShowPage(Page.Deck);
 		try { await RunPatchCoreAsync(); }
 		finally { patchStarting = false; }
 	}

@@ -1,9 +1,22 @@
-# SWTOR Mod Manager 1.0.18
+# SWTOR Mod Manager 1.0.19
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.18
+## What's new in 1.0.19
+
+- **New: the window has three tabs, Mod library, Patch deck and Environment.** Each one fills the whole window, so there's
+  more room for your mods. Nothing is gone: the buttons, the switches and the console are all on **Patch deck**, and that
+  tab comes up by itself when patching starts. You can also switch with Ctrl+1, 2, 3 or Ctrl+Tab.
+- **New: Environment sets the time of day and the weather on 37 planets.** Roll new skies for all of them with one click,
+  or choose a time and a weather for each planet.
+- **Environment needs the Day/Night & Weather mod.** That's a separate mod in beta, and it doesn't come with the mod
+  manager. Without it the tab only tells you so, and everything else works as usual.
+- **It asks before it runs that mod.** Making skies runs the mod's own scripts with administrator rights, so nothing of it
+  starts until you say yes, and it asks again if the scripts change.
+- How to use it: section 9 of `GETTING STARTED.md`.
+
+## Also in 1.0.18
 
 This version repairs mods that didn't show up in game, and mods that came back on after you switched them off.
 

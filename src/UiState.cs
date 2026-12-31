@@ -12,6 +12,7 @@ sealed class UiState
 	public string Selected { get; set; }
 	public int LibraryWidth { get; set; }
 	public int ConsoleHeight { get; set; }
+	public int Tab { get; set; }   // the tab that was open last
 	public bool ShowNotes { get; set; } = true;
 	public bool FastSwap { get; set; } = true;
 	public string Theme { get; set; }

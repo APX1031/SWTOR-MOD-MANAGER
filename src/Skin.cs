@@ -146,7 +146,7 @@ static class Skin
 	static readonly System.Collections.Generic.HashSet<string> keepCaps = new(StringComparer.Ordinal)
 	{
 		"PLAY", "SWTOR", "WEM", "WEMS", "OK", "PM", "FX", "GB", "MB", "ID", "DDS", "GR2", "TOR", "UI", "DEVKIT",
-		"BROKEN", "PTS", "NPC", "MTX", "TOP", "OF", "FILE",   // TOP OF FILE is a section name
+		"BROKEN", "PTS", "NPC", "RNG", "MTX", "TOP", "OF", "FILE",   // TOP OF FILE is a section name
 	};
 
 	// "APPLY MODS" -> "Apply mods" in the plain themes; untouched in DEVKIT. Only ALL-CAPS words

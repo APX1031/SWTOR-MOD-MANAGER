@@ -20,7 +20,7 @@ Breaking a rule won't damage anything. Fast swap just has to start over, and tha
 - [ ] The mod manager's folder is on the **same drive** as SWTOR (both on `C:`, or both on `D:`, and so on).
 - [ ] That drive has **plenty of free space**: up to about **100 GB** if you use lots of mods, less for a few.
       With less than 110 GB free, setting up takes one more session. See **If it didn't work** below.
-- [ ] **Fast swap** is switched **on** (patch deck, top right). It's on by default.
+- [ ] **Fast swap** is switched **on** (on the **Patch deck** tab). It's on by default.
 - [ ] **Auto-patch on PLAY ready** is switched **on**.
 - [ ] Your mods are installed and switched on in the library.
 - [ ] The game and the launcher are both **closed**.
@@ -90,7 +90,7 @@ The same happens after a game update. Then it's back to under a second.
 | `full rebuild this time` every session | The cache keeps getting thrown away | Make sure you quit the game **with the manager open**, and don't clear the cache. |
 | `not caching this run - … is still the modded copy from the last session` | The last session ran without the cache, and the original game files haven't come back since | On Steam, let Steam verify the game files once. Without Steam, click **Open launcher** and choose **Set aside**. Then turn on **Create a backup before patching** in **Options** and do session 1 again. |
 | `… archive(s) were changed while the patch was still running` | Another launcher was opened during patching, and it repaired some files | Nothing to do. The original files go back, and patching starts again by itself once PLAY is ready. |
-| Nothing about FAST SWAP at all | Fast swap is off | Switch **Fast swap** on (patch deck, top right). |
+| Nothing about FAST SWAP at all | Fast swap is off | Switch **Fast swap** on (on the **Patch deck** tab). |
 
 **Still stuck?** Choose **Tools ▾ → Fast swap: clear cache** and do session 1 again. If you ask for help,
 include your log file (**Logs**, bottom of the window).
