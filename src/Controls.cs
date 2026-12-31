@@ -488,8 +488,26 @@ sealed class ModTree : TreeView
 
 	protected override void WndProc(ref Message m)
 	{
-		if (m.Msg == 0x0201) pressTick = Environment.TickCount;   // WM_LBUTTONDOWN
+		if (m.Msg is 0x0201 or 0x0203)   // WM_LBUTTONDOWN, WM_LBUTTONDBLCLK
+		{
+			pressTick = Environment.TickCount;
+			var p = At(m);
+			if (GetNodeAt(p) is { } n && n.Tag is not ModEntry { IsNote: true } && Rectangle.Inflate(Box(n), S(3), S(3)).Contains(p)) { ClickBox(n); return; }
+		}
 		base.WndProc(ref m);
+	}
+
+	// where the mouse is in a mouse message
+	public static Point At(Message m) => new(unchecked((short)m.LParam.ToInt64()), unchecked((short)(m.LParam.ToInt64() >> 16)));
+
+	// A click on a box is only that. The list's own part of a click comes after the change, and would select whatever is under the mouse by then.
+	void ClickBox(TreeNode n)
+	{
+		var top = TopNode;
+		Focus();
+		SelectedNode = n;
+		TopNode = top;   // (selecting the half row at the bottom scrolls)
+		CheckClicked?.Invoke(n);
 	}
 
 	protected override void OnItemDrag(ItemDragEventArgs e)
@@ -605,13 +623,6 @@ sealed class ModTree : TreeView
 		var n = GetNodeAt(e.Location);
 		if (n != null)
 		{
-			if (e.Button == MouseButtons.Left && Rectangle.Inflate(Box(n), S(3), S(3)).Contains(e.Location)
-			    && !(n.Tag is ModEntry { IsNote: true }))
-			{
-				SelectedNode = n;
-				CheckClicked?.Invoke(n);
-				return;
-			}
 			if (e.Button == MouseButtons.Left && n.Level == 0 && e.X < Box(n).Left)
 			{
 				if (n.IsExpanded) n.Collapse(); else n.Expand();
@@ -768,15 +779,23 @@ sealed class LinesView : ListBox
 		TextRenderer.DrawText(g, status, chipFont, new Rectangle(r.Right - sw - S(10), r.Y + S(20), sw + S(4), S(16)), sc, Line);
 	}
 
-	protected override void OnMouseDown(MouseEventArgs e)
+	protected override void WndProc(ref Message m)
 	{
-		int i = IndexFromPoint(e.Location);
-		if (i >= 0 && e.Button == MouseButtons.Left && Items[i] is SLine { IsDirective: true } l)
+		if (m.Msg is 0x0201 or 0x0203)   // a click on a box is only that, as in the list of mods
 		{
-			var box = Rectangle.Inflate(Box(GetItemRectangle(i)), S(4), S(4));
-			if (box.Contains(e.Location)) { LineToggled?.Invoke(l); return; }
+			var p = ModTree.At(m);
+			int i = IndexFromPoint(p);
+			if (i >= 0 && i < Items.Count && Items[i] is SLine { IsDirective: true } l && Rectangle.Inflate(Box(GetItemRectangle(i)), S(4), S(4)).Contains(p))
+			{
+				int top = TopIndex;
+				Focus();
+				SelectedIndex = i;
+				TopIndex = top;
+				LineToggled?.Invoke(l);
+				return;
+			}
 		}
-		base.OnMouseDown(e);
+		base.WndProc(ref m);
 	}
 
 	protected override void OnKeyDown(KeyEventArgs e)

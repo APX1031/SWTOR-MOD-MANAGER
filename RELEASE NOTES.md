@@ -1,9 +1,16 @@
-# SWTOR Mod Manager 1.0.20
+# SWTOR Mod Manager 1.0.21
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.20
+## What's new in 1.0.21
+
+- **Fix: the mod list jumped to the top when you switched a mod on or off.** It now stays where it is, also when you lock a
+  mod, undo something or click **Refresh**. The list of lines on the right stays put too.
+- **Fix: that click could end up on the wrong mod.** After the jump another mod was under your mouse, so that one got
+  selected, and a quick second click could switch it. A click on a box now only counts for the mod you clicked.
+
+## Also in 1.0.20
 
 - **New: Split view shows two tabs side by side.** Click **Split view** next to the tabs, for example to have your mod list
   and **Patch deck** open together. Clicking the third tab opens it in the half you aren't using. Drag the line between the

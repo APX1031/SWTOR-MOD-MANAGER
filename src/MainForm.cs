@@ -713,6 +713,8 @@ sealed partial class MainForm : Form
 	}
 
 	SLine[] treeLines;   // the reading of the list the tree was built from
+	string treeFilter;   // what was searched for then
+	string linesOf;      // whose lines are shown
 
 	// Every reading of the list makes new objects. A click on a row that holds an older one would change wrong lines.
 	void KeepTreeCurrent()
@@ -723,31 +725,61 @@ sealed partial class MainForm : Form
 	void RebuildTree()
 	{
 		treeLines = doc.Lines;
-		var selected = tree.SelectedNode != null ? PlaceOf(tree.SelectedNode) : (ui.Selected, 0);
-		var top = PlaceOf(tree.TopNode);
 		string q = search.Text.Trim();
 		int mode = filter.SelectedIndex;
 		bool filtering = q.Length > 0 || mode != 0;
-
-		tree.BeginUpdate();
-		try
+		var rows = new List<(ModCategory Cat, List<ModEntry> Mods)>();
+		foreach (var c in doc.Categories)
 		{
-			tree.Nodes.Clear();
-			foreach (var c in doc.Categories)
-			{
-				var mods = c.Mods.Where(m => Matches(m, q, mode)).ToList();
-				bool catHit = q.Length > 0 && c.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase);
-				if (filtering && mods.Count == 0 && !catHit) continue;
-				if (catHit && mods.Count == 0) mods = c.Mods.Where(m => Matches(m, "", mode)).ToList();
-				var cn = new TreeNode(c.DisplayName) { Tag = c };
-				foreach (var m in mods) cn.Nodes.Add(new TreeNode(m.DisplayTitle) { Tag = m });
-				tree.Nodes.Add(cn);
-				if (filtering || ui.Expanded.Contains(c.Key)) cn.Expand();
-			}
-			if (FindNode(selected) is { } sel) tree.SelectedNode = sel;
-			if (FindNode(top) is { } first) try { tree.TopNode = first; } catch { }
+			var mods = c.Mods.Where(m => Matches(m, q, mode)).ToList();
+			bool catHit = q.Length > 0 && c.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase);
+			if (filtering && mods.Count == 0 && !catHit) continue;
+			if (catHit && mods.Count == 0) mods = c.Mods.Where(m => Matches(m, "", mode)).ToList();
+			rows.Add((c, mods));
 		}
-		finally { tree.EndUpdate(); }
+		string built = $"{mode} {notesToggle.Checked} {q}";
+		bool sameFilter = built == treeFilter, keepSelected = tree.SelectedNode != null;
+		treeFilter = built;
+		var selected = keepSelected ? PlaceOf(tree.SelectedNode) : (ui.Selected, 0);
+
+		if (sameFilter && SameRows(rows))
+		{
+			// Mostly it is only a mod that was switched. The rows get the new objects and stay where they are.
+			for (int i = 0; i < rows.Count; i++)
+			{
+				tree.Nodes[i].Tag = rows[i].Cat;
+				for (int j = 0; j < rows[i].Mods.Count; j++) tree.Nodes[i].Nodes[j].Tag = rows[i].Mods[j];
+			}
+			if (!keepSelected && FindNode(selected) is { } sel) tree.SelectedNode = sel;
+			tree.Invalidate();
+		}
+		else
+		{
+			// the rows in view: the first one that is still there afterwards goes to the top again
+			var view = new List<(string, int)>();
+			for (var n = tree.TopNode; n != null && view.Count <= tree.VisibleCount; n = n.NextVisibleNode) view.Add(PlaceOf(n));
+			tree.BeginUpdate();
+			try
+			{
+				tree.Nodes.Clear();
+				foreach (var (c, mods) in rows)
+				{
+					var cn = new TreeNode(c.DisplayName) { Tag = c };
+					foreach (var m in mods) cn.Nodes.Add(new TreeNode(m.DisplayTitle) { Tag = m });
+					tree.Nodes.Add(cn);
+					if (filtering || ui.Expanded.Contains(c.Key)) cn.Expand();
+				}
+			}
+			finally { tree.EndUpdate(); }
+			// Only now: Windows doesn't scroll the list between BeginUpdate and EndUpdate.
+			var top = view.Select(FindNode).FirstOrDefault(n => n != null);
+			if (top != null) tree.TopNode = top;
+			if (FindNode(selected) is { } sel)
+			{
+				tree.SelectedNode = sel;   // (scrolls to it)
+				if (top != null && keepSelected && sameFilter) tree.TopNode = top;
+			}
+		}
 
 		int total = doc.AllMods.Count(m => !m.IsNote);
 		int on = doc.AllMods.Count(m => m.State is ModState.On or ModState.Partial);
@@ -755,6 +787,20 @@ sealed partial class MainForm : Form
 		libraryCaption.Invalidate();
 		UpdateReadouts();
 		ShowSelection();
+	}
+
+	bool SameRows(List<(ModCategory Cat, List<ModEntry> Mods)> rows)
+	{
+		if (tree.Nodes.Count != rows.Count) return false;
+		for (int i = 0; i < rows.Count; i++)
+		{
+			var (cat, mods) = rows[i];
+			var node = tree.Nodes[i];
+			if (KeyOf(node) != "C" + cat.Key || node.Nodes.Count != mods.Count) return false;
+			for (int j = 0; j < mods.Count; j++)
+				if (KeyOf(node.Nodes[j]) != "M" + mods[j].Key || node.Nodes[j].Text != mods[j].DisplayTitle) return false;
+		}
+		return true;
 	}
 
 	static string KeyOf(TreeNode n) => n?.Tag switch { ModEntry m => "M" + m.Key, ModCategory c => "C" + c.Key, _ => null };
@@ -782,6 +828,8 @@ sealed partial class MainForm : Form
 		ui.Selected = SelectedKey();
 		card.Show(mod, cat);
 
+		var (keepTop, keepLine) = linesOf == ui.Selected ? (lines.TopIndex, lines.SelectedIndex) : (0, -1);
+		linesOf = ui.Selected;
 		lines.BeginUpdate();
 		lines.Items.Clear();
 		if (mod != null)
@@ -798,6 +846,8 @@ sealed partial class MainForm : Form
 		}
 		else selectedCaption.Info = "";
 		lines.EndUpdate();
+		if (keepLine < lines.Items.Count) lines.SelectedIndex = keepLine;
+		if (lines.Items.Count > 0) lines.TopIndex = Math.Min(keepTop, lines.Items.Count - 1);
 		selectedCaption.Invalidate();
 		BuildModActions(mod, cat);
 	}
@@ -880,9 +930,11 @@ sealed partial class MainForm : Form
 		{
 			if (!doc.SetLocked(mod, lockIt)) return false;
 			// the key of an untitled mod can change with its lines: keep it selected
-			var again = doc.FindMod(key) ?? doc.AllMods.FirstOrDefault(m => m.DisplayTitle == title);
-			tree.SelectedNode = null;
-			ui.Selected = again == null ? null : "M" + again.Key;
+			if (doc.FindMod(key) == null)
+			{
+				tree.SelectedNode = null;
+				ui.Selected = doc.AllMods.FirstOrDefault(m => m.DisplayTitle == title) is { } again ? "M" + again.Key : null;
+			}
 			return true;
 		});
 	}
@@ -900,16 +952,12 @@ sealed partial class MainForm : Form
 			TellLocked(lm, "switch off its last line");
 			return;
 		}
-		int keepTop = lines.TopIndex;
-		if (Mutate($"Line {line.Index + 1} {(line.Active ? "disabled" : "enabled")}: {line.Target}", () =>
-		    {
-			    if (doc.SetLineActive(line, !line.Active) == 0) return false;
-			    doc.Reparse();
-			    return true;
-		    }) == EditResult.Saved)
+		Mutate($"Line {line.Index + 1} {(line.Active ? "disabled" : "enabled")}: {line.Target}", () =>
 		{
-			try { lines.TopIndex = Math.Min(keepTop, Math.Max(0, lines.Items.Count - 1)); } catch { }
-		}
+			if (doc.SetLineActive(line, !line.Active) == 0) return false;
+			doc.Reparse();
+			return true;
+		});
 	}
 
 	// ---- rename / note -------------------------------------------------------------------------------
