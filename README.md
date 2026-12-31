@@ -7,7 +7,7 @@ A simple way to install, organise and apply File Changer–style mods for Star W
 
 ## Download
 
-**[SWTOR Mod Manager 1.0.19.zip](download/SWTOR%20Mod%20Manager%201.0.19.zip)**: click it, then click the
+**[SWTOR Mod Manager 1.0.20.zip](download/SWTOR%20Mod%20Manager%201.0.20.zip)**: click it, then click the
 download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
 then run `SWTORModManager.exe`.
 
@@ -46,6 +46,7 @@ its guides.
   [FAST SWAP FIRST TIME.md](FAST%20SWAP%20FIRST%20TIME.md).
 - **Same mods on every PC.** Sync keeps your mod list and mod files the same on two or more PCs, through Google
   Drive, your home network or a USB disk.
+- **Split view.** See two tabs side by side, for example your mod list and the patching controls.
 - **Time of day and weather.** The Environment tab controls the skies of 37 planets. It needs the Day/Night & Weather mod,
   a separate mod in beta that isn't part of this download.
 - **Safer game updates.** Clean game files are put back before the launcher can see modded ones.
@@ -63,23 +64,23 @@ so you can see exactly what it does, or build it yourself.
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
 
-To check that you have the genuine 1.0.19 zip, run this in PowerShell (change the path if the zip isn't in
+To check that you have the genuine 1.0.20 zip, run this in PowerShell (change the path if the zip isn't in
 your Downloads folder):
 
 ```powershell
-Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.19.zip"
+Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.20.zip"
 ```
 
-It should print `300FBD8669B7D29C6BC123BC6604E550AD0969A6BF108A03FE0F1266DA7D3412`. This one check covers
+It should print `73338BDD24266D71478781BF00E77DD61489A85AD8B596C384C480FDA0F1D798`. This one check covers
 every file in the zip.
 
-To check that you have the genuine 1.0.19 exe, run this in PowerShell in the app's folder:
+To check that you have the genuine 1.0.20 exe, run this in PowerShell in the app's folder:
 
 ```powershell
 Get-FileHash SWTORModManager.exe
 ```
 
-It should print `6ADF7DF7F17B267EAA0B368BC47543F7CC334BCC5A18EC9D6FD29B91D01B4D41`.
+It should print `FF6A600D9B98F875B9B25D35CB5679F46FACCC4A482EDD8CA7C9F8D64F5C84B4`.
 
 ## Building from source
 

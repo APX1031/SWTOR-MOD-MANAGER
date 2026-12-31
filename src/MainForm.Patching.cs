@@ -124,6 +124,8 @@ sealed partial class MainForm
 
 	// ---- deck --------------------------------------------------------------------------------------------
 
+	Panel deckButtons;
+
 	Panel BuildDeck()
 	{
 		var deck = new GlowPanel { Height = S(142), BackColor = Skin.Panel };
@@ -163,7 +165,7 @@ sealed partial class MainForm
 		deck.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && btnLauncher.Bounds.Contains(e.Location)) OnLockedLauncherClick(); };
 		btnLauncher.EnabledChanged += (_, _) => deck.Invalidate();
 		deck.Controls.AddRange(new Control[] { applyButton, progressBar, summary, chkAutoPatch, chkAutoClick, chkBackup, chkChime, chkFastSwap, btnLauncher, cmbLoginProfile, btnRestore, btnFixStuck, btnOptions, btnTools, installLabel });
-		deck.Resize += (_, _) => LayoutDeck(deck);
+		deckButtons = deck;   // (laid out when the page has its size: MainForm.Environment.cs)
 		deck.VisibleChanged += (_, _) => { if (deck.Visible) LayoutDeck(deck); };   // on a hidden tab every button counts as hidden
 		toolsMenu = BuildToolsMenu();
 		return deck;
@@ -181,31 +183,44 @@ sealed partial class MainForm
 
 	void LayoutDeck(Panel deck)
 	{
-		int pad = S(12);
+		int pad = S(12), end = deck.Width - pad;
 		applyButton.SetBounds(pad, S(10), S(250), S(66));
-		int x0 = applyButton.Right + S(14), w = Math.Max(S(200), deck.Width - x0 - pad);
+		int x0 = applyButton.Right + S(14), w = Math.Max(S(200), end - x0);
 		progressBar.SetBounds(x0, S(10), w, S(26));
 		summary.SetBounds(x0, S(38), w, S(16));
-		int tx = x0;
 #if PUBLIC_BUILD
-		foreach (var t in new[] { chkAutoPatch, chkAutoClick, chkFastSwap })
+		var ticks = new[] { chkAutoPatch, chkAutoClick, chkFastSwap };
 #else
-		foreach (var t in new[] { chkAutoPatch, chkAutoClick, chkBackup, chkChime, chkFastSwap })
+		var ticks = new[] { chkAutoPatch, chkAutoClick, chkBackup, chkChime, chkFastSwap };
 #endif
+		foreach (var t in ticks) t.Size = t.GetPreferredSize(Size.Empty);
+		// beside the big button where there is room for all, else under it in as many lines as they need (split view)
+		int y = S(98), x = x0;
+		bool beside = x0 + ticks.Sum(t => t.Width) + S(18) * (ticks.Length - 1) <= end;
+		if (!beside) (x, y) = (pad, S(84));
+		foreach (var t in ticks)
 		{
-			t.Size = t.GetPreferredSize(Size.Empty);
-			t.Location = new Point(tx, S(56));
-			tx = t.Right + S(18);
+			if (!beside && x > pad && x + t.Width > end) { x = pad; y += S(24); }
+			t.Location = new Point(x, beside ? S(56) : y);
+			x = t.Right + S(18);
 		}
-		int y = S(98), x = pad + S(12);
+		if (!beside) y += S(32);
+
+		x = pad + S(12);
 		foreach (Control c in new Control[] { btnLauncher, cmbLoginProfile, btnRestore, btnFixStuck, btnOptions, btnTools })
 		{
 			if (!c.Visible) continue;
+			if (x > pad + S(12) && x + c.Width > end) { x = pad; y += S(36); }
 			c.Location = new Point(x, c is ComboBox ? y + (S(28) - c.Height) / 2 : y);
 			x = c.Right + (c == btnLauncher ? S(26) : S(8));   // room for the glow
 		}
-		installLabel.SetBounds(x + S(6), y, Math.Max(S(40), deck.Width - x - pad - S(6)), S(28));
+		if (end - x - S(6) < S(150)) { x = pad - S(6); y += S(32); }   // the game folder's own line
+		installLabel.SetBounds(x + S(6), y, Math.Max(S(40), end - x - S(6)), S(28));
+		// (on a hidden tab every button counts as hidden, so the height would be wrong)
+		int tall = S(30) + y + S(44);
+		if (deck.Visible && deck.Parent is { } panel && panel.Height != tall) panel.Height = tall;
 	}
+
 
 	ContextMenuStrip BuildToolsMenu()
 	{

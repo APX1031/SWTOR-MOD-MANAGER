@@ -1,11 +1,20 @@
-# SWTOR Mod Manager 1.0.19
+# SWTOR Mod Manager 1.0.20
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.19
+## What's new in 1.0.20
 
-- **New: the window has three tabs, Mod library, Patch deck and Environment.** Each one fills the whole window, so there's
+- **New: Split view shows two tabs side by side.** Click **Split view** next to the tabs, for example to have your mod list
+  and **Patch deck** open together. Clicking the third tab opens it in the half you aren't using. Drag the line between the
+  halves to change their widths, or double-click it to make them equal. Ctrl+4 turns split view on and off, and the manager
+  remembers how you left it.
+- **The tabs have a new order:** Mod library, Environment, Patch deck. Ctrl+1, 2 and 3 follow it.
+- **Fix: Refresh was cut off under a narrow mod list.** Buttons that don't fit now go on a second line.
+
+## Also in 1.0.19
+
+- **New: the window has three tabs, Mod library, Environment and Patch deck.** Each one fills the whole window, so there's
   more room for your mods. Nothing is gone: the buttons, the switches and the console are all on **Patch deck**, and that
   tab comes up by itself when patching starts. You can also switch with Ctrl+1, 2, 3 or Ctrl+Tab.
 - **New: Environment sets the time of day and the weather on 37 planets.** Roll new skies for all of them with one click,

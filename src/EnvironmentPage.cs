@@ -93,11 +93,12 @@ sealed class EnvironmentPage : Panel
 		auroraDefault = Small("DEFAULT", Skin.Dim, () => { Option("brightness", 1.0); Option("saturation", 1.0); });
 		panelWindow = Small("OPEN THE MOD'S OWN PANEL", Skin.Dim, OpenPanelWindow);
 		top.Controls.AddRange(new Control[] { rng, generate, reset, progress, told, stop, apply, mode, speed, auto, onExit, fortress, allLabel, allSlots, allWeathers, brightness, colour, auroraDefault, panelWindow });
-		top.Resize += (_, _) => LayoutTop();
+		Resize += (_, _) => LayoutTop();   // (not top.Resize: a height that is set in the middle of this page's layout is left out)
+		top.VisibleChanged += (_, _) => { if (top.Visible) LayoutTop(); };   // on a hidden tab SPEED and STOP count as hidden
 
 		head = new PlanetHeader { Dock = DockStyle.Top, Height = S(24) };
 		list = new PlanetList { Dock = DockStyle.Fill };
-		list.Resize += (_, _) => { head.Right = list.ClientSize.Width; head.Invalidate(); };
+		list.Resize += (_, _) => { head.Right = list.ClientSize.Width; head.Invalidate(); list.Invalidate(); };   // (a narrow list has fewer columns)
 		list.Clicked += OnCell;
 
 		message = new Panel { Dock = DockStyle.Fill, BackColor = Skin.Panel };
@@ -127,6 +128,8 @@ sealed class EnvironmentPage : Panel
 	void LayoutTop()
 	{
 		int pad = S(12), w = top.Width;
+		if (w < S(1040)) { LayoutTopNarrow(pad, w); return; }
+		if (top.Height != S(166)) top.Height = S(166);
 		rng.SetBounds(pad, S(10), S(140), S(66));
 		generate.SetBounds(rng.Right + S(8), S(10), S(190), S(66));
 		reset.SetBounds(generate.Right + S(8), S(10), S(130), S(66));
@@ -154,6 +157,49 @@ sealed class EnvironmentPage : Panel
 		colour.SetBounds(brightness.Right + S(10), y, S(170), S(26));
 		auroraDefault.Location = new Point(colour.Right + S(6), y);
 		panelWindow.Location = new Point(w - pad - panelWindow.Width, y);
+	}
+
+	// Half of the window (split view): the big buttons share one line, the rest takes as many as it needs
+	void LayoutTopNarrow(int pad, int w)
+	{
+		int x = pad, y = S(10), end = w - pad, room = end - pad - S(8) * 3;
+		foreach (var (b, part) in new[] { (rng, 140), (generate, 190), (reset, 130), (apply, 230) })
+		{
+			int wide = b == apply ? end - x : room * part / 690;
+			b.SetBounds(x, y, wide, S(66));
+			x += wide + S(8);
+		}
+		progress.SetBounds(pad, S(84), end - pad - (stop.Visible ? stop.Width + S(6) : 0), S(26));
+		stop.Location = new Point(end - stop.Width, S(84));
+		told.SetBounds(pad, S(114), end - pad, S(18));
+
+		(x, y) = (pad, S(138));
+		void Next(Control c, int width, int height, int down, int gap)
+		{
+			if (x > pad && x + width > end) { x = pad; y += S(32); }
+			c.SetBounds(x, y + down, width, height);
+			x += width + gap;
+		}
+		// (a little less for the list of modes, if everything fits on one line then)
+		int others = new[] { auto, onExit, fortress }.Sum(t => t.GetPreferredSize(Size.Empty).Width + S(16)) - S(16) + (speed.Visible ? S(184) : 0);
+		int left = end - pad - S(14) - others;
+		Next(mode, Math.Min(left >= S(170) ? Math.Min(left, S(240)) : S(240), end - pad), mode.Height, 0, S(14));
+		if (speed.Visible) Next(speed, S(170), S(26), -S(1), S(14));
+		foreach (var t in new[] { auto, onExit, fortress })
+		{
+			var size = t.GetPreferredSize(Size.Empty);
+			Next(t, size.Width, size.Height, S(1), S(16));
+		}
+		(x, y) = (pad, y + S(34));
+		Next(allLabel, allLabel.Width, allLabel.Height, S(6), S(6));
+		Next(allSlots, allSlots.Width, allSlots.Height, 0, S(6));
+		Next(allWeathers, allWeathers.Width, allWeathers.Height, 0, S(22));
+		Next(brightness, S(230), S(26), 0, S(10));
+		Next(colour, S(170), S(26), 0, S(6));
+		Next(auroraDefault, auroraDefault.Width, auroraDefault.Height, 0, S(14));
+		Next(panelWindow, panelWindow.Width, panelWindow.Height, 0, 0);
+		int tall = y + S(38);
+		if (top.Height != tall) top.Height = tall;
 	}
 
 	void LayoutMessage()
@@ -559,15 +605,29 @@ enum PlanetColumn { Name, Status, On, Lock, Slot, Weather, Odds, Combos, Now }
 
 static class PlanetColumns
 {
-	static readonly int[] widths = { 132, 104, 40, 46, 120, 122, 62, 128 };
+	static readonly int[] widths = { 132, 104, 40, 46, 120, 122, 62, 128 }, tight = { 108, 0, 36, 42, 104, 104, 0, 0 };
 	public static readonly string[] Titles = { "PLANET", "STATUS", "ON", "LOCK", "TIME OF DAY", "WEATHER", "ODDS", "COMBOS", "SHOWING NOW" };
+	const int NowNeeds = 190;
+
+	// The widths for a list this wide (at 100%). In split view the least needed columns give way to the last one
+	static int[] For(int wide)
+	{
+		var now = (int[])widths.Clone();
+		foreach (var c in new[] { PlanetColumn.Combos, PlanetColumn.Status, PlanetColumn.Odds })
+		{
+			if (now.Sum() + NowNeeds + 16 <= wide) return now;
+			now[(int)c] = 0;
+		}
+		return now.Sum() + NowNeeds + 16 <= wide ? now : tight;
+	}
 
 	// what is over goes to the last column
 	public static Rectangle At(PlanetColumn c, Rectangle row, Func<int, int> s)
 	{
+		var wide = For(row.Width * 100 / s(100));
 		int x = row.X + s(10);
-		for (int i = 0; i < (int)c; i++) x += s(widths[i]);
-		return new Rectangle(x, row.Y, c == PlanetColumn.Now ? Math.Max(0, row.Right - x - s(6)) : s(widths[(int)c]) - s(6), row.Height);
+		for (int i = 0; i < (int)c; i++) x += s(wide[i]);
+		return new Rectangle(x, row.Y, c == PlanetColumn.Now ? Math.Max(0, row.Right - x - s(6)) : Math.Max(0, s(wide[(int)c]) - s(6)), row.Height);
 	}
 }
 
@@ -577,6 +637,7 @@ sealed class PlanetHeader : MmControl
 	readonly Font font = Skin.Mono(7.25f, FontStyle.Bold);
 	readonly ToolTip tip = new() { InitialDelay = 300, AutoPopDelay = 20000 };
 	int over = -1;
+	Rectangle Row => new(0, 0, Right > 0 ? Right : Width, Height);
 	static readonly string[] tips =
 	{
 		"", "Your own note on how far the planet is. It changes nothing in the game.",
@@ -590,7 +651,7 @@ sealed class PlanetHeader : MmControl
 	protected override void OnPaint(PaintEventArgs e)
 	{
 		e.Graphics.Clear(Skin.Bg);
-		var row = new Rectangle(0, 0, Right > 0 ? Right : Width, Height);
+		var row = Row;
 		for (int i = 0; i < PlanetColumns.Titles.Length; i++)
 			TextRenderer.DrawText(e.Graphics, Skin.L(PlanetColumns.Titles[i]), font, PlanetColumns.At((PlanetColumn)i, row, S), Skin.Dim, Line);
 		using var p = new Pen(Skin.Border);
@@ -600,7 +661,7 @@ sealed class PlanetHeader : MmControl
 	protected override void OnMouseMove(MouseEventArgs e)
 	{
 		base.OnMouseMove(e);
-		int now = Array.FindIndex(Enum.GetValues<PlanetColumn>(), c => PlanetColumns.At(c, ClientRectangle, S).Contains(e.Location));
+		int now = Array.FindIndex(Enum.GetValues<PlanetColumn>(), c => PlanetColumns.At(c, Row, S).Contains(e.Location));
 		if (now == over) return;
 		over = now;
 		tip.SetToolTip(this, now < 0 ? "" : tips[now]);
@@ -676,7 +737,7 @@ sealed class PlanetList : ListBox
 		bool sel = (e.State & DrawItemState.Selected) != 0;
 		using (var b = new SolidBrush(sel ? Skin.CardHover : e.Index % 2 == 0 ? Skin.Panel : Skin.P.AltRow)) g.FillRectangle(b, r);
 		Rectangle At(PlanetColumn c) => PlanetColumns.At(c, r, S);
-		void Text(string t, Font f, Rectangle at, Color c) => TextRenderer.DrawText(g, t, f, at, c, Line);
+		void Text(string t, Font f, Rectangle at, Color c) { if (at.Width > 0) TextRenderer.DrawText(g, t, f, at, c, Line); }
 		bool Hover(PlanetColumn c) => hover == (e.Index, c);
 		void Box(PlanetColumn c, bool on, Color colour)
 		{
@@ -698,7 +759,7 @@ sealed class PlanetList : ListBox
 		Color main = p.On ? Skin.Text : Skin.Faint;
 		Text(EnvironmentPage.NicePlanet(p.Key), bold, At(PlanetColumn.Name), p.On ? Skin.P.CategoryText : Skin.Faint);
 		var st = At(PlanetColumn.Status);
-		using (var b = new SolidBrush(StatusColour(p.Status))) g.FillRectangle(b, st.X, r.Y + (r.Height - S(6)) / 2, S(6), S(6));
+		if (st.Width > 0) using (var b = new SolidBrush(StatusColour(p.Status))) g.FillRectangle(b, st.X, r.Y + (r.Height - S(6)) / 2, S(6), S(6));
 		if (Hover(PlanetColumn.Status)) using (var pen = new Pen(Skin.Faint)) g.DrawRectangle(pen, st.X - S(4), st.Y + S(2), st.Width - 1, st.Height - S(5));
 		Text(p.Status == "wip" ? "WIP" : EnvironmentPage.Nice(p.Status), font, new Rectangle(st.X + S(12), st.Y, st.Width - S(12), st.Height), Skin.Dim);
 		Box(PlanetColumn.On, p.On, Skin.On);
@@ -722,8 +783,10 @@ sealed class PlanetList : ListBox
 		{
 			mark = Skin.L(mark);
 			int w = TextRenderer.MeasureText(g, mark, chip, Size.Empty, TextFormatFlags.NoPadding).Width;
-			Text(mark, chip, new Rectangle(now.Right - w - S(4), now.Y, w + S(4), now.Height), colour);
-			now.Width -= w + S(12);
+			w = Math.Min(w + S(4), now.Width);
+			Text(mark, chip, new Rectangle(now.Right - w, now.Y, w, now.Height), colour);
+			now.Width -= w + S(8);
+			if (now.Width < S(50)) now.Width = 0;   // (no room for more than that)
 		}
 		string shows = p.Error.Length > 0 ? p.Error : p.Now == null ? "The game's own sky"
 			: $"{EnvironmentPage.Nice(p.Now[0])} · {(p.Now[1] == "oem" ? "OEM" : EnvironmentPage.Nice(p.Now[1]))}";

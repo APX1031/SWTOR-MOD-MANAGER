@@ -12,7 +12,11 @@ sealed class UiState
 	public string Selected { get; set; }
 	public int LibraryWidth { get; set; }
 	public int ConsoleHeight { get; set; }
-	public int Tab { get; set; }   // the tab that was open last
+	public int Tab { get; set; }              // the tab that was used last (a MainForm.Page, not its place in the window)
+	public int OtherTab { get; set; } = 1;    // the one before it, which is the other half in split view
+	public bool Split { get; set; }
+	public double SplitShare { get; set; } = 0.5;     // of the width, for the left half
+	public double LibraryShare { get; set; } = 0.5;   // of the height, for the mod list, where SELECTED is under it
 	public bool ShowNotes { get; set; } = true;
 	public bool FastSwap { get; set; } = true;
 	public string Theme { get; set; }

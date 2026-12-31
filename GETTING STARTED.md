@@ -19,9 +19,12 @@ and applies them when the launcher is ready to play.
 
 **The window has three tabs:**
 - **Mod library**: your mods. Install them, switch them on or off and sort them.
+- **Environment**: time of day and weather, if you have the mod for it (section 9).
 - **Patch deck**: everything for playing, like **Open launcher**, **Apply mods**, **Options** and **Tools ▾**, and the
   console, which shows what the manager is doing.
-- **Environment**: time of day and weather, if you have the mod for it (section 9).
+
+**Split view**, next to the tabs, shows two of them side by side. Click the third tab to open it in the half you aren't
+using, and drag the line between the halves to change their widths. Click **Split view** again to go back to one tab.
 
 **Optional:** in **Options** (on the **Patch deck** tab), the **Login** tab saves your account so **Open launcher** can sign you in. Passwords
 are encrypted and stay on your PC. The **Appearance** tab switches between dark, light and gold themes.

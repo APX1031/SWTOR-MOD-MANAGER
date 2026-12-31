@@ -13,11 +13,11 @@ using FileChanger;
 namespace ModManager;
 
 // Layout:  header / hazard tape
-//          [01] MOD LIBRARY (tree)  |  [02] PATCH DECK
-//                                   |  [03] SELECTED  (card + the mod's replace lines)
-//                                   |  [04] CONSOLE
+//          [01] MOD LIBRARY (tree)  |  SELECTED  (card + the mod's replace lines)
+//          [02] ENVIRONMENT (EnvironmentPage.cs)
+//          [03] PATCH DECK  over the CONSOLE
 //          footer
-// The parts are three tabs, with ENVIRONMENT as the third: see MainForm.Environment.cs
+// Each is a tab, and SPLIT VIEW shows two of them side by side: see MainForm.Environment.cs and PageHolder.cs
 sealed partial class MainForm : Form
 {
 	readonly SettingsDocument doc = new(AppPaths.SettingsPath);
@@ -47,7 +47,7 @@ sealed partial class MainForm : Form
 	int S(int v) => (int)Math.Round(v * DeviceDpi / 96f);
 
 	// The tabs (MainForm.Environment.cs)
-	enum Page { Library, Deck, Environment }
+	enum Page { Library, Deck, Environment }   // (saved by number in ui_state.json; the order in the window is in MainForm.Environment.cs)
 	string makingSkies = null;   // the ENVIRONMENT tab is writing into files\ right now, and this is what the patch button says meanwhile
 	partial void ShowPage(Page page);
 	partial void PagesShown();
@@ -136,7 +136,7 @@ sealed partial class MainForm : Form
 			else if (e.KeyCode == Keys.L && e.Control) { ToggleLock(SelectedMod); e.Handled = true; }
 		};
 
-		var libBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = S(36), BackColor = Skin.Panel, Padding = new Padding(S(6), S(4), 0, 0), WrapContents = false };
+		var libBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = S(36), BackColor = Skin.Panel, Padding = new Padding(S(6), S(4), 0, 0) };
 		libBar.Controls.Add(SmallButton("+ CATEGORY", Skin.Amber, NewCategory));
 		Button importButton = null;
 		importButton = SmallButton("+ IMPORT ▾", Skin.Amber, () =>
@@ -188,12 +188,13 @@ sealed partial class MainForm : Form
 		library.Controls.Add(libBar);
 		library.Controls.Add(searchRow);
 		library.Controls.Add(libraryCaption);
+		library.Resize += (_, _) => FitBar(libBar, S(36));
 
 		// ---- selected
 		selectedCaption = new SectionCaption { Dock = DockStyle.Top, Height = S(30), Index = "[03]", Title = "SELECTED", Accent = Skin.Info };
 		card = new DetailCard { Dock = DockStyle.Top, Height = S(142) };
 		card.NoteClicked += EditNoteSelected;
-		modActions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = S(38), BackColor = Skin.Panel, Padding = new Padding(S(12), S(3), 0, 0), WrapContents = false };
+		modActions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = S(38), BackColor = Skin.Panel, Padding = new Padding(S(12), S(3), 0, 0) };
 		lines = new LinesView { Dock = DockStyle.Fill, Doc = doc };
 		lines.LineToggled += OnLineToggled;
 		lines.DoubleClick += (_, _) => { if (lines.SelectedItem is SLine l && l.File.Length > 0) Skin.Reveal(Path.Combine(AppPaths.FilesPath, l.File.Replace('/', '\\'))); };
@@ -202,6 +203,7 @@ sealed partial class MainForm : Form
 		selected.Controls.Add(modActions);
 		selected.Controls.Add(card);
 		selected.Controls.Add(selectedCaption);
+		selected.Resize += (_, _) => FitBar(modActions, S(38));
 
 		// ---- console
 		consoleCaption = new SectionCaption { Dock = DockStyle.Top, Height = S(30), Index = "[04]", Title = "CONSOLE", Accent = Skin.Dim };
@@ -254,7 +256,7 @@ sealed partial class MainForm : Form
 
 	Button SmallButton(string text, Color accent, Action click)
 	{
-		var b = new Button { Text = Skin.L(text), Font = Skin.Mono(7.75f, FontStyle.Bold), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Height = S(26), Margin = new Padding(0, 0, S(6), 0), Padding = new Padding(S(4), 0, S(4), 0) };
+		var b = new Button { Text = Skin.L(text), Font = Skin.Mono(7.75f, FontStyle.Bold), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Height = S(26), Margin = new Padding(0, 0, S(6), S(4)), Padding = new Padding(S(4), 0, S(4), 0) };
 		Skin.StyleButton(b, accent);
 		b.Click += (_, _) => click();
 		return b;
@@ -830,6 +832,7 @@ sealed partial class MainForm : Form
 			modActions.Controls.Add(SmallButton("+ CATEGORY", Skin.Dim, NewCategory));
 		}
 		modActions.ResumeLayout();
+		FitBar(modActions, S(38));
 	}
 
 	// ---- toggling -----------------------------------------------------------------------------------
@@ -1476,7 +1479,6 @@ sealed partial class MainForm : Form
 		ui.Maximized = WindowState == FormWindowState.Maximized;
 		var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
 		ui.Bounds = new[] { b.X, b.Y, b.Width, b.Height };
-		ui.LibraryWidth = bodySplit.SplitterDistance;
 		ui.Save();
 		base.OnFormClosing(e);
 	}

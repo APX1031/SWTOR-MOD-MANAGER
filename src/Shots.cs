@@ -43,6 +43,16 @@ static class Shots
 						f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
 						bmp.Save(Path.Combine(dir, "theme_" + theme.Id + "_" + tab + ".png"), ImageFormat.Png);
 					}
+					foreach (var (one, two) in new[] { ("library", "deck"), ("environment", "deck"), ("library", "environment") })
+						foreach (bool least in new[] { false, true })
+						{
+							f.Size = least ? f.MinimumSize : new Size(1920, 1030);
+							f.ShotSplit(one, two);
+							Pump(400);
+							using var bmp = new Bitmap(f.Width, f.Height);
+							f.DrawToBitmap(bmp, new Rectangle(Point.Empty, f.Size));
+							bmp.Save(Path.Combine(dir, $"theme_{theme.Id}_split_{one}_{two}{(least ? "_small" : "")}.png"), ImageFormat.Png);
+						}
 					// the smallest window it can be
 					f.Size = f.MinimumSize;
 					Pump(300);
