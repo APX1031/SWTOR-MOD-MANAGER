@@ -1,9 +1,24 @@
-# SWTOR Mod Manager 1.0.16
+# SWTOR Mod Manager 1.0.17
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.16
+## What's new in 1.0.17
+
+- **New: Sync keeps your mods the same on two or more PCs.** Click **Sync ▾** at the bottom of the mod list. It uses a
+  folder that all of your PCs can reach, like Google Drive, a shared folder on your home network or a USB disk.
+- **What it syncs:** your mod list with its order, notes and what's on or off, and every file your mods use. After the
+  first time it only sends what changed.
+- **Changed something on both PCs?** Both changes go in. It only asks if you changed the same mod on both. If the same
+  file changed on both, the newer one is used, and the other one is kept in `data\sync\replaced`.
+- **It doesn't throw anything away.** Your mod list is backed up first, no mod file is deleted, and nothing goes in until
+  all of it has arrived and been checked.
+- After the first sync it runs by itself while the mod manager is open and the launcher and the game are closed. You can
+  switch that off with **Sync by itself**.
+- **Not synced:** your options, logins and passwords, and anything in the game folder.
+- How to set it up: section 8 of `GETTING STARTED.md`. Every PC needs 1.0.17 or newer.
+
+## Also in 1.0.16
 
 - **New: Open launcher warns you when there isn't enough room for Fast swap.** Without room it can't work: your mods
   still load, but patching takes minutes every time, and so can cleaning up after you play. Until now only the console

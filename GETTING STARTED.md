@@ -203,7 +203,35 @@ If something isn't right, the manager patches the normal way.
 
 ---
 
-## 8. If something goes wrong
+## 8. The same mods on two PCs (Sync)
+
+**Sync** keeps your mod list and your mod files the same on all of your PCs. They meet in a folder that every PC can
+reach: in Google Drive, on your home network, or on a USB disk. Other cloud drives should work too, but only Google
+Drive has been tested.
+
+**Set it up:**
+
+1. On the PC with the mods you want to keep, click **Sync ▾ → Sync now** (bottom of the mod list) and choose the folder.
+   All the files your mods use are sent there, so the first time can take a while.
+2. If it's a cloud drive, wait until it has uploaded everything.
+3. On your other PC, click **Sync ▾ → Sync now** and choose the same folder. If the two mod lists are different, it asks
+   which one both PCs should have.
+4. Your mods get into the game as always, the next time you play.
+
+After that it runs by itself while the mod manager is open and the launcher and the game are closed. If it needs an
+answer from you, the button says **Sync !**.
+
+- **Space:** the folder needs a bit more than half the size of your mods. With Google Drive that counts toward your
+  storage.
+- **Changed the same mod on both PCs?** It asks which version to use. Everything else from both PCs is kept.
+- **Changed the same file on both?** The newer one is used. The other one is in **Sync ▾ → Open replaced files**.
+- **Not synced:** your options, logins and passwords, and the game folder.
+- Don't change anything inside the `SWTOR MOD SYNC` folder yourself, and don't share it with people you don't trust:
+  whoever can change it can change your mods.
+
+---
+
+## 9. If something goes wrong
 
 | Problem | Fix |
 |---|---|
@@ -216,13 +244,14 @@ If something isn't right, the manager patches the normal way.
 | "not cached - see console" | Your mods are in, but some game files still had older mods in them, so Fast swap couldn't save clean copies. If you removed a mod, it may still show, and the game folder can grow each time you play. On Steam, right-click the game in your library and choose **Properties → Installed Files → Verify integrity of game files**. Without Steam, click **Open launcher** and choose **Set aside**. Then apply your mods again. |
 | "Waiting for a game file" | Another program is using a game file. Don't click PLAY yet. The manager keeps trying, and the message goes away once it's done. |
 | The console says **mod file(s) left out** | Another program was using those files. Close it, and they're added the next time you play. |
+| The button says **Sync !** | It's waiting for you. Click **Sync ▾** to see why, then **Sync now**. |
 | Can't log in | **Tools ▾ → Login troubleshooter**. |
 
 If you need help, include your latest log file (**Logs**, bottom of the window).
 
 ---
 
-## 9. Uninstall
+## 10. Uninstall
 
 Close the game while the manager is still open, so the original game files go back. Then close the manager and
 delete its folder.

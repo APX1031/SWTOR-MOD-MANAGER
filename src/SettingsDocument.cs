@@ -118,6 +118,7 @@ sealed class SettingsDocument
 	static readonly Regex HeaderRx = new(@"^(#\s*-{3,})(.*?)(-{3,}\s*)$", RegexOptions.Compiled);
 
 	public string Path { get; }
+	public bool WithoutFiles { get; init; }   // only the lines matter: nobody looks whether their files are there, which takes most of the time
 	public List<string> Raw { get; private set; } = new();
 	public SLine[] Lines { get; private set; } = Array.Empty<SLine>();
 	public List<ModCategory> Categories { get; } = new();
@@ -364,7 +365,7 @@ sealed class SettingsDocument
 			if (!l.IsDirective) continue;
 
 			bool needsFile = !(l.Verb == "replacewem" && FileReplacer.TryParseWemId(l.File, out _));
-			l.FileMissing = l.File.Length == 0 || (needsFile && !There(l.File));
+			l.FileMissing = l.File.Length == 0 || (needsFile && !WithoutFiles && !There(l.File));
 			if (l.File.Length == 0) l.Issue = SettingsIssueKind.MissingReplacement;
 			else if (l.Verb == "replace" && !SettingsValidator.HasExtension(l.Target)) l.Issue = SettingsIssueKind.MissingExtension;
 

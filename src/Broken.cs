@@ -56,7 +56,14 @@ static class Broken
 	static readonly Regex Tag = new(@"^\[BROKEN (\d+)\]\s*", RegexOptions.Compiled);
 	static string FilePath => AppPaths.Data("broken_lines.json");
 
-	public static BrokenState State { get; private set; } = Load();
+	static BrokenState real = Load();
+	[ThreadStatic] static BrokenState trial;       // while HomeList works, on its own thread
+	[ThreadStatic] static List<string> trialHeld;
+	public static BrokenState State
+	{
+		get => trial ?? real;
+		private set { if (trial != null) trial = value; else real = value; }
+	}
 
 	static BrokenState Load()
 	{
@@ -123,7 +130,8 @@ static class Broken
 	static List<string> NamesOf(IEnumerable<SLine> some) => some.SelectMany(NamesOf).Distinct().ToList();
 
 	// what only waits for another mod to be switched off, in words
-	public static readonly List<string> Held = new();
+	static readonly List<string> held = new();
+	public static List<string> Held => trialHeld ?? held;
 
 	public static List<SLine> Candidates(SettingsDocument doc) =>
 		doc.Lines.Where(l => l.Active && l.Mod != null && !l.Mod.Category.Implicit && l.Mod.Category.Key != CategoryName && Problem(l) != null).ToList();
@@ -133,9 +141,20 @@ static class Broken
 
 	// ---- park ---------------------------------------------------------------------------------------
 
-	public static int MoveToBroken(SettingsDocument doc)
+	public static int MoveToBroken(SettingsDocument doc) => Park(doc, Candidates(doc));
+
+	// SYNC has put another list in, and before that everything went home. What was parked and is still broken here goes back, with what was known
+	// about it: also lines that are off
+	public static void ParkAgain(SettingsDocument doc, List<BrokenLine> before)
 	{
-		var lines = Candidates(doc);
+		var were = before.ToLookup(e => SettingsDocument.Plain(e.Raw).Trim());
+		Park(doc, doc.Lines.Where(l => l.IsDirective && l.Mod != null && !l.Mod.Category.Implicit && l.Mod.Category.Key != CategoryName && were.Contains(SettingsDocument.Plain(l.Raw).Trim()) && Problem(l) != null).ToList());
+		foreach (var e in State.Groups.SelectMany(g => g.Lines))
+			if (were[SettingsDocument.Plain(e.Raw).Trim()].FirstOrDefault(b => b.Raw.Trim() == e.Raw.Trim()) is { } was) (e.Reason, e.MovedAt) = (was.Reason, was.MovedAt);
+	}
+
+	static int Park(SettingsDocument doc, List<SLine> lines)
+	{
 		if (lines.Count == 0) return 0;
 		var moved = new HashSet<int>(lines.Select(l => l.Index));
 		var groups = new List<BrokenGroup>();
@@ -187,7 +206,8 @@ static class Broken
 			groups.Add(g);
 		}
 
-		doc.ChangeLines(moved, []);
+		// (a mod's title that is left without lines, and the next title right below it, would read as one)
+		doc.ChangeLines(moved, lines.GroupBy(l => l.Mod).Where(x => x.Count() == x.Key.Directives.Count && x.Key.End < doc.Lines.Length && doc.Lines[x.Key.End].Kind == LineKind.Title).Select(x => (x.Key.End, "")));
 		if (doc.FindCategory(CategoryName) == null) doc.AddCategory(CategoryName);
 
 		doc.InsertMods(doc.FindCategory(CategoryName), groups.Select(g =>
@@ -199,7 +219,8 @@ static class Broken
 	// ---- return -------------------------------------------------------------------------------------
 
 	// Puts every fixed line back where it came from. Returns how many went back; messages say where to.
-	public static int ReturnFixed(SettingsDocument doc, List<string> messages)
+	// all: every line, fixed or not (for SYNC)
+	public static int ReturnFixed(SettingsDocument doc, List<string> messages, bool all = false)
 	{
 		Held.Clear();
 		var cat = doc.FindCategory(CategoryName);
@@ -241,7 +262,7 @@ static class Broken
 			foreach (var e in entries) g.Lines.Remove(e);   // deleted from BROKEN by hand
 			foreach (var (l, e) in pairs.Where(p => p.e.Raw != p.l.Raw)) (e.Raw, e.Rivals, e.Behind) = (l.Raw, null, null);   // the user's own correction goes home
 
-			var fixedLines = pairs.Where(p => !StillBroken(p.l, p.e, failed)).Select(p => p.e).OrderBy(e => e.Order).ToList();
+			var fixedLines = pairs.Where(p => all || !StillBroken(p.l, p.e, failed)).Select(p => p.e).OrderBy(e => e.Order).ToList();
 			if (fixedLines.Count > 0) work.Add((g, fixedLines));
 		}
 
@@ -258,7 +279,7 @@ static class Broken
 			{
 				var l = bm.Directives.FirstOrDefault(d => d.Raw == e.Raw && !drop.Contains(d.Index));
 				if (l == null) continue;
-				if (InTheWay(doc, g, l, e) is { } other) { inTheWay.Add(other); continue; }
+				if (!all && InTheWay(doc, g, l, e) is { } other) { inTheWay.Add(other); continue; }
 				drop.Add(l.Index);
 				fixedLines.Add(e);
 			}
@@ -280,6 +301,33 @@ static class Broken
 		var bc = doc.FindCategory(CategoryName);
 		if (bc != null && bc.Mods.Count == 0) doc.RemoveCategory(bc);
 		return returned;
+	}
+
+	// The list as it would be without BROKEN, for SYNC: which lines are parked is a matter of this PC (a file is missing here, for example), and
+	// to the other one it would look as if they had been taken out of their mods. With a long list this takes seconds, so it can run on a thread of
+	// its own: it only works with what it is given
+	public static List<string> HomeList(SettingsDocument doc) => HomeList(doc.Path, new(doc.Raw), Serialize());
+
+	public static List<string> HomeList(string path, List<string> list, string state)
+	{
+		var doc = new SettingsDocument(path) { WithoutFiles = true };
+		doc.ReplaceAll(list);
+		if (doc.FindCategory(CategoryName) == null) return list;
+		try
+		{
+			(trial, trialHeld) = (JsonSerializer.Deserialize<BrokenState>(state) ?? new(), new());
+			ReturnFixed(doc, new(), all: true);
+			return doc.Raw;
+		}
+		finally { (trial, trialHeld) = (null, null); }
+	}
+
+	// another list comes in, in which everything is at home
+	public static List<BrokenLine> TakeAllOut()
+	{
+		var lines = State.Groups.SelectMany(g => g.Lines).ToList();
+		State.Groups.Clear();
+		return lines;
 	}
 
 	static ModCategory HomeCategory(SettingsDocument doc, BrokenGroup g) =>

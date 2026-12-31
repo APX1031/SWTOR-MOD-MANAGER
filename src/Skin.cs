@@ -164,7 +164,7 @@ static class Skin
 			if (keepCaps.Contains(w) && (topOfFile || (w != "TOP" && w != "OF" && w != "FILE"))) return w;
 			return w.ToLowerInvariant();
 		});
-		s = s.Replace("file changer", "File Changer").Replace("File changer", "File Changer");
+		s = s.Replace("file changer", "File Changer").Replace("File changer", "File Changer").Replace("google drive", "Google Drive").Replace("pc's", "PC's");
 		// sentence case: capitalise a leading word only ("11 replace line(s)" stays as it is)
 		int first = 0;
 		while (first < s.Length && !char.IsLetterOrDigit(s[first])) first++;

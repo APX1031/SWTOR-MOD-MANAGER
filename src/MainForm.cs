@@ -161,6 +161,7 @@ sealed partial class MainForm : Form
 			m.Show(brokenButton, new Point(0, brokenButton.Height));
 		});
 		libBar.Controls.Add(brokenButton);
+		libBar.Controls.Add(syncButton = SmallButton("SYNC ▾", Skin.On, () => ShowSyncMenu()));
 		libBar.Controls.Add(SmallButton("±", Skin.Dim, () =>
 		{
 			bool anyOpen = tree.Nodes.Cast<TreeNode>().Any(x => x.IsExpanded);
@@ -329,6 +330,7 @@ sealed partial class MainForm : Form
 		Activated += (_, _) => { if (ReadSettingsStamp() != settingsStamp) QueueSettingsReload(); };
 
 		OnShownPatching();
+		StartSync();
 
 		// files\ changing can fix (or break) lines: refresh the missing-file marks and return fixed BROKEN lines
 		try
@@ -1445,6 +1447,7 @@ sealed partial class MainForm : Form
 				"Still working", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 			return;
 		}
+		StopSync();
 		ClosePatching();
 		ui.Maximized = WindowState == FormWindowState.Maximized;
 		var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;

@@ -7,7 +7,7 @@ A simple way to install, organise and apply File Changer–style mods for Star W
 
 ## Download
 
-**[SWTOR Mod Manager 1.0.16.zip](download/SWTOR%20Mod%20Manager%201.0.16.zip)**: click it, then click the
+**[SWTOR Mod Manager 1.0.17.zip](download/SWTOR%20Mod%20Manager%201.0.17.zip)**: click it, then click the
 download button (↓) at the top right of the page. Unzip it into its own folder on the same drive as SWTOR,
 then run `SWTORModManager.exe`.
 
@@ -44,6 +44,8 @@ its guides.
 - **Automatic patching.** Mods are applied as soon as the launcher's PLAY button is ready.
 - **Fast swap.** After the first run, mods load in under a second. See
   [FAST SWAP FIRST TIME.md](FAST%20SWAP%20FIRST%20TIME.md).
+- **Same mods on every PC.** Sync keeps your mod list and mod files the same on two or more PCs, through Google
+  Drive, your home network or a USB disk.
 - **Safer game updates.** Clean game files are put back before the launcher can see modded ones.
 
 Tested on the SWTOR standalone launcher. Steam installs are supported, but have had less testing.
@@ -59,23 +61,23 @@ so you can see exactly what it does, or build it yourself.
 If Defender removes the download, open **Windows Security → Virus & threat protection → Protection history**,
 select the entry, and choose **Actions → Allow on device**.
 
-To check that you have the genuine 1.0.16 zip, run this in PowerShell (change the path if the zip isn't in
+To check that you have the genuine 1.0.17 zip, run this in PowerShell (change the path if the zip isn't in
 your Downloads folder):
 
 ```powershell
-Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.16.zip"
+Get-FileHash "$HOME\Downloads\SWTOR Mod Manager 1.0.17.zip"
 ```
 
-It should print `A28EB854407D2CF051FD784168D0314D508EE1661460991455BBB8B31234D10E`. This one check covers
+It should print `306EBA426584C761C75ADD2E4459B3C16C643568296E219E8E10705A9FED483F`. This one check covers
 every file in the zip.
 
-To check that you have the genuine 1.0.16 exe, run this in PowerShell in the app's folder:
+To check that you have the genuine 1.0.17 exe, run this in PowerShell in the app's folder:
 
 ```powershell
 Get-FileHash SWTORModManager.exe
 ```
 
-It should print `132AEA4A8461C1BB7EC646B3B7ED3BC3E6298C5487D7D5F212DDCE186F61208E`.
+It should print `CB9AC48DDD1A2DB1FCE09408010F91AEFA79FF0F2BE5092760A64C953E8AAC37`.
 
 ## Building from source
 
