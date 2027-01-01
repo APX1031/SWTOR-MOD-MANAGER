@@ -93,6 +93,7 @@ sealed class DetailCard : MmControl
 		{
 			var mods = Category.RealMods.ToList();
 			Chip("CATEGORY", Skin.Amber);
+			if (Category.StaysLast) Chip("STAYS LAST", Skin.Info);
 			Chip($"{mods.Count(m => m.State != ModState.Off)} OF {mods.Count} ON", Skin.On);
 			int miss = mods.Sum(m => m.Missing), shadow = mods.Sum(m => m.Shadowed);
 			if (miss > 0) Chip($"{miss} MISSING FILES", Skin.Alert);
@@ -105,6 +106,11 @@ sealed class DetailCard : MmControl
 				: $"Header on settings.txt line {Category.HeaderIndex + 1}  //  {Category.Mods.Count(m => m.IsNote)} note(s)  //  {mods.Sum(m => m.Directives.Count)} replace line(s)";
 			TextRenderer.DrawText(g, meta, metaFont, new Rectangle(x, y, w, S(16)), Skin.Dim, Line);
 			y += S(22);
+			if (Category.StaysLast)
+			{
+				TextRenderer.DrawText(g, "Every other category comes before this one, also a new one, so the mods there win.", metaFont, new Rectangle(x, y, w, S(16)), Skin.Dim, Line);
+				y += S(22);
+			}
 			TextRenderer.DrawText(g, "Below: the replace lines of every mod in this category that has a problem.", metaFont, new Rectangle(x, y, w, S(16)), Skin.Faint, Line);
 		}
 	}

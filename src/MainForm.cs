@@ -387,27 +387,39 @@ sealed partial class MainForm : Form
 	}
 
 	// A locked mod found switched off (settings.txt edited or replaced outside the manager) is switched
-	// back on and saved straight away, so the next patch always includes it.
+	// back on and saved straight away, so the next patch always includes it. In the same way a category
+	// that stays last is put back to the end when another program has added one below it.
 	void EnforceLocks()
 	{
 		var remembered = doc.RememberedLines;
 		string broken = Broken.Serialize();
 		var fixedTitles = doc.ReEnableLocked();
-		if (fixedTitles.Count == 0) return;
+		var moved = doc.KeepLast();
+		if (fixedTitles.Count == 0 && moved.Count == 0) return;
 		try
 		{
 			if (watcher != null) watcher.EnableRaisingEvents = false;
 			try { doc.Save(); settingsStamp = ReadSettingsStamp(); }
 			finally { if (watcher != null) watcher.EnableRaisingEvents = true; }
 			Broken.Save();
-			logger.Warning($"Locked mod(s) were switched off in settings.txt - switched back on: {string.Join(", ", fixedTitles)}");
+			if (fixedTitles.Count > 0) logger.Warning($"Locked mod(s) were switched off in settings.txt - switched back on: {string.Join(", ", fixedTitles)}");
+			TellMovedUp(moved);
 		}
 		catch (Exception ex)
 		{
 			doc.RememberedLines = remembered;   // still off in the file, so still needed the next time
 			Broken.Restore(broken);
-			logger.Warning("Locked mod(s) are switched off in settings.txt and could not be switched back on: " + ex.Message);
+			if (fixedTitles.Count > 0) logger.Warning("Locked mod(s) are switched off in settings.txt and could not be switched back on: " + ex.Message);
+			if (moved.Count > 0) logger.Warning($"{string.Join(", ", moved)} could not be moved above {LastOnes()} in settings.txt: " + ex.Message);
 		}
+	}
+
+	// the categories that come after all others, in words
+	string LastOnes() => string.Join(", ", doc.Categories.Where(c => c.StaysLast).Select(c => c.DisplayName));
+
+	void TellMovedUp(List<string> names)
+	{
+		if (names.Count > 0) logger.Log($"{LastOnes()} stays last in settings.txt. Moved above it, so that their mods win: {string.Join(", ", names)}");
 	}
 
 	// settings.txt as last read or written by us; a different stamp on disk means someone else changed it
@@ -468,7 +480,7 @@ sealed partial class MainForm : Form
 		var snapshot = new List<string>(doc.Raw);
 		string brokenSnapshot = Broken.Serialize();
 		var remembered = doc.RememberedLines;
-		List<string> relocked;
+		List<string> relocked, movedUp;
 		try
 		{
 			if (!change())
@@ -481,6 +493,7 @@ sealed partial class MainForm : Form
 			}
 			// whatever the change was (category off, undo, moving lines to BROKEN), locked mods stay on
 			relocked = doc.ReEnableLocked();
+			movedUp = doc.KeepLast();   // (a list from SYNC or an undo; everything else keeps to it)
 			if (watcher != null) watcher.EnableRaisingEvents = false;
 			try { doc.Save(); settingsStamp = ReadSettingsStamp(); }
 			finally { if (watcher != null) watcher.EnableRaisingEvents = true; }
@@ -512,6 +525,7 @@ sealed partial class MainForm : Form
 		}
 		if (description != null) logger.Log(description);
 		if (relocked.Count > 0) logger.Log("Locked, kept on: " + string.Join(", ", relocked));
+		TellMovedUp(movedUp);
 		RebuildTree();
 		RefreshIssues(false);
 		return EditResult.Saved;
@@ -566,6 +580,12 @@ sealed partial class MainForm : Form
 			if ((sc = StillThere(sc)) == null || (tc = StillThere(tc)) == null) return;
 			int index = doc.Categories.IndexOf(tc) + (pos == ModTree.DropPos.After ? 1 : 0);
 			string where = pos == ModTree.DropPos.After ? "after " + tc.DisplayName : "before " + tc.DisplayName;
+			if (sc.StaysLast != tc.StaysLast)
+			{
+				if (sc.StaysLast || pos == ModTree.DropPos.After) logger.Log($"{LastOnes()} stays last in settings.txt, so that the mods in all other categories win.");
+				if (sc.StaysLast) return;
+				where = "before " + doc.Categories.First(c => c.StaysLast).DisplayName;
+			}
 			var before = doc.Winners();
 			string key = sc.Key;
 			int winners = 0;
@@ -585,10 +605,11 @@ sealed partial class MainForm : Form
 	{
 		string title = mod.Untitled ? SettingsDocument.CleanTitle(mod.DisplayTitle.Replace("·", "-")) : mod.Title;
 		string display = mod.DisplayTitle, modKey = mod.Key, catKey = cat.Key, catName = cat.DisplayName;
-		bool sameCat = mod.Category.Key == catKey;
+		bool sameCat = mod.Category.Key == catKey, toTop = !sameCat && cat.StaysLast;
+		if (toTop) index = 0;   // (the document does it as well)
 		var before = doc.Winners();
 		int winners = 0;
-		var result = Mutate(sameCat ? $"Reordered \"{display}\" in {catName}" : $"Moved \"{display}\" to {catName}", () =>
+		var result = Mutate(sameCat ? $"Reordered \"{display}\" in {catName}" : toTop ? $"Moved \"{display}\" to the top of {catName}, so that it still wins" : $"Moved \"{display}\" to {catName}", () =>
 		{
 			if (!doc.MoveModTo(modKey, catKey, index)) return false;
 			winners = doc.WinnerChanges(before);
@@ -620,7 +641,8 @@ sealed partial class MainForm : Form
 		string warn = changed > 0
 			? $"\n\nHeads up: {changed} game path(s) are replaced by more than one line. The File Changer uses the FIRST line it finds, so after sorting a different line wins for those."
 			: "\n\nNo game path changes which line wins.";
-		if (MessageBox.Show(this, $"Sort settings.txt {label}?\n\n{moved} item(s) change position. TOP OF FILE stays first and BROKEN stays last." + warn + "\n\nCtrl+Z undoes it.",
+		string last = LastOnes() is { Length: > 0 } ones ? $"BROKEN and {ones} stay last" : "BROKEN stays last";
+		if (MessageBox.Show(this, $"Sort settings.txt {label}?\n\n{moved} item(s) change position. TOP OF FILE stays first and {last}." + warn + "\n\nCtrl+Z undoes it.",
 			    Skin.Caption("SORT"), MessageBoxButtons.YesNo, changed > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes)
 			return;
 		Mutate($"Sorted settings.txt {label} ({moved} item(s) moved{(changed > 0 ? $", {changed} game path(s) now use a different line" : "")})",
@@ -1030,7 +1052,8 @@ sealed partial class MainForm : Form
 
 	void NewCategory()
 	{
-		string v = InputDialog.Ask(this, "CATEGORY", "NEW CATEGORY", "Added at the end of settings.txt as a  #-----NAME-----  header.", "NAME", "");
+		string place = LastOnes() is { Length: > 0 } ones ? $"above {ones}, which stays last," : "at the end of settings.txt";
+		string v = InputDialog.Ask(this, "CATEGORY", "NEW CATEGORY", $"Added {place} as a  #-----NAME-----  header.", "NAME", "");
 		if (v == null) return;
 		string name = SettingsDocument.CleanTitle(v).Trim('-').Trim();
 		if (name.Length == 0) return;
@@ -1320,17 +1343,12 @@ sealed partial class MainForm : Form
 		var result = Mutate($"Imported \"{pkg.Name}\" into {cat?.DisplayName ?? catName}: {groups.Sum(g => g.Lines.Count)} line(s) in {groups.Count} mod(s)", () =>
 		{
 			if (cat == null) doc.AddCategory(catName);
-			var target = doc.FindCategory(catKey) ?? throw new InvalidOperationException("category not found after adding it");
-			foreach (var (title, ls) in groups)
-			{
-				string note = dlg.TitleEditable ? dlg.ModNote : pkg.Notes.TryGetValue(title, out var nn) ? nn : "";
-				doc.InsertMod(target, title, note, ls);
-				target = doc.FindCategory(catKey);
-			}
+			if (doc.FindCategory(catKey) == null) throw new InvalidOperationException("category not found after adding it");
+			string Note(string title) => dlg.TitleEditable ? dlg.ModNote : pkg.Notes.TryGetValue(title, out var note) ? note : "";
+			var last = doc.AddMods(catKey, groups.Select(g => (g.Title, Note(g.Title), g.Lines)).ToList());
 			if (!ui.Expanded.Contains(catKey)) ui.Expanded.Add(catKey);
-			var last = doc.FindCategory(catKey)?.Mods.LastOrDefault();
 			tree.SelectedNode = null;
-			ui.Selected = last == null ? null : "M" + last.Key;
+			ui.Selected = "M" + last.Key;
 			return true;
 		});
 		if (result != EditResult.Saved) return;

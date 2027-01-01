@@ -200,7 +200,8 @@ sealed class ModPackage
 		{
 			if (!l.IsDirective) continue;
 			if (l.File.Length > 0 && !byFile.ContainsKey(Path.GetFileName(l.File))) byFile[Path.GetFileName(l.File)] = l;
-			if (l.Active && !activeTargets.ContainsKey(l.Verb + " " + l.Target)) activeTargets[l.Verb + " " + l.Target] = l;
+			// (what stays last comes after the new mod, wherever that goes)
+			if (l.Active && l.Mod?.Category.StaysLast != true && !activeTargets.ContainsKey(l.Verb + " " + l.Target)) activeTargets[l.Verb + " " + l.Target] = l;
 		}
 
 		var usedDest = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

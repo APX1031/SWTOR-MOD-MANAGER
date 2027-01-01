@@ -47,6 +47,7 @@ sealed class ModCategory
 	public int HeaderIndex = -1;          // -1: lines above the first header
 	public int End;                       // exclusive
 	public readonly List<ModEntry> Mods = new();
+	public bool StaysLast;                // every other category comes before it (see KeepLast)
 	public bool Implicit => HeaderIndex < 0;
 	public string Key => Implicit ? "\u0000TOP" : Name;
 	public string DisplayName => Implicit ? "TOP OF FILE" : Name;
@@ -326,6 +327,7 @@ sealed class SettingsDocument
 				case LineKind.Comment:
 				case LineKind.Inert:
 					if (cur != null) { cur.Extra.Add(l); Attach(l); }
+					else if (!cat.Implicit && IsLastLine(l.Raw)) cat.StaysLast = true;
 					break;
 			}
 			if (l.Kind != LineKind.Blank) prevNonBlank = l.Index;
@@ -649,11 +651,18 @@ sealed class SettingsDocument
 	{
 		name = CleanTitle(name).Trim('-').Trim();
 		if (name.Length == 0) return;
-		// before a closing all-dash line if the file ends with one
-		int at = Raw.Count;
-		int last = LastNonBlank(0, Raw.Count);
-		if (last >= 0 && Lines[last].Kind == LineKind.Separator) at = last;
-		Raw.InsertRange(at, new[] { "", "", HeaderLine(name), "", "" });
+		if (Categories.Find(c => c.StaysLast) is { } stays)
+		{
+			// above the ones that stay last, or they would win over its mods
+			int above = LastNonBlank(0, stays.HeaderIndex);
+			int gap = above < 0 ? 0 : Math.Max(0, 2 - (stays.HeaderIndex - 1 - above));
+			Raw.InsertRange(stays.HeaderIndex, Enumerable.Repeat("", gap).Concat(new[] { HeaderLine(name), "", "" }));
+		}
+		else
+		{
+			// at the end, but before a closing all-dash line if the file ends with one
+			Raw.InsertRange(FooterStart(), new[] { "", "", HeaderLine(name), "", "" });
+		}
 		Reparse();
 	}
 
@@ -689,6 +698,18 @@ sealed class SettingsDocument
 		// keep a gap before whatever follows (usually the next header)
 		if (at < Raw.Count && Raw[at].Trim().Length > 0) block.AddRange(new[] { "", "" });
 		ChangeLines([], block.Select(l => (at, l)));
+	}
+
+	// An import: at the end of the category, or in front of everything in one that stays last, where the user's own mods win as well.
+	// Returns the last one of them.
+	public ModEntry AddMods(string categoryKey, IList<(string Title, string Note, List<string> Lines)> mods)
+	{
+		InsertMods(FindCategory(categoryKey), mods);
+		var cat = FindCategory(categoryKey);
+		if (!cat.StaysLast) return cat.Mods[^1];
+		int first = cat.Mods.Count - mods.Count;
+		for (int i = 0; i < mods.Count; i++) MoveModTo(FindCategory(categoryKey).Mods[first + i].Key, categoryKey, i);
+		return FindCategory(categoryKey).Mods[mods.Count - 1];
 	}
 
 	// Takes lines out and puts others in, all in one go. At: the place in the list as it is now; several for one place keep their order.
@@ -730,7 +751,7 @@ sealed class SettingsDocument
 	// ---- reorganising: the file as categories of mod blocks -------------------------------------
 
 	sealed class ModSeg { public string Key, PrevKey; public ModEntry Mod; public List<string> Lines; public bool Moved; }
-	sealed class CatSeg { public string Key, Name; public bool Implicit, Moved; public List<string> Head = new(), Tail = new(); public List<ModSeg> Mods = new(); }
+	sealed class CatSeg { public string Key, Name; public bool Implicit, StaysLast, Moved; public List<string> Head = new(), Tail = new(); public List<ModSeg> Mods = new(); }
 
 	// a closing all-dash line at the very end belongs to the file, not to the last category
 	int FooterStart()
@@ -749,7 +770,7 @@ sealed class SettingsDocument
 		{
 			int start = c.Implicit ? 0 : c.HeaderIndex;
 			int end = Math.Max(start, Math.Min(c.End, footerStart));
-			var seg = new CatSeg { Key = c.Key, Name = c.Name, Implicit = c.Implicit };
+			var seg = new CatSeg { Key = c.Key, Name = c.Name, Implicit = c.Implicit, StaysLast = c.StaysLast };
 			int firstMod = c.Mods.Count > 0 ? c.Mods[0].Start : end;
 			seg.Head.AddRange(Raw.GetRange(start, firstMod - start));
 			for (int i = 0; i < c.Mods.Count; i++)
@@ -765,7 +786,8 @@ sealed class SettingsDocument
 		return (prefix, cats, Raw.GetRange(footerStart, Raw.Count - footerStart));
 	}
 
-	void Emit(List<string> prefix, List<CatSeg> cats, List<string> footer)
+	// tidy: an empty line before every mod that has none. Without it all rows but the moved ones stay as they are.
+	void Emit(List<string> prefix, List<CatSeg> cats, List<string> footer, bool tidy = true)
 	{
 		var o = new List<string>(Raw.Count + 64);
 		void Gap(int n)
@@ -780,7 +802,7 @@ sealed class SettingsDocument
 		o.AddRange(prefix);
 		foreach (var c in cats)
 		{
-			if (c.Moved || LastHasText()) Gap(2);
+			if (c.Moved || tidy && LastHasText()) Gap(2);
 			o.AddRange(c.Head);
 			for (int i = 0; i < c.Mods.Count; i++)
 			{
@@ -796,7 +818,7 @@ sealed class SettingsDocument
 					if (m.Mod.Untitled && (needsTitle || m.Moved)) lines.Insert(0, TitleLine(CleanTitle(m.Mod.DisplayTitle.Replace("·", "-")), ""));
 					if (LastHasText() || i > 0) Gap(2);
 				}
-				else if (LastHasText()) Gap(1);
+				else if (tidy && LastHasText()) Gap(1);
 				o.AddRange(lines);
 				if ((m.Moved || needsTitle) && i + 1 < c.Mods.Count) Gap(2);
 			}
@@ -811,7 +833,8 @@ sealed class SettingsDocument
 		ReparseNamed(cats.SelectMany(c => c.Mods).Select(m => m.Mod));
 	}
 
-	// index = position in the target category's current mod list to insert before (int.MaxValue = end)
+	// index = position in the target category's current mod list to insert before (int.MaxValue = end).
+	// What comes into one that stays last goes to its top, so that it still wins; inside it the user can put a mod anywhere.
 	public bool MoveModTo(string modKey, string categoryKey, int index)
 	{
 		var (prefix, cats, footer) = Segment();
@@ -820,6 +843,7 @@ sealed class SettingsDocument
 		var seg = src.Mods.First(m => m.Key == modKey);
 		int old = src.Mods.IndexOf(seg);
 		src.Mods.RemoveAt(old);
+		if (dst != src && dst.StaysLast) index = 0;
 		if (dst == src && index > old) index--;
 		index = Math.Clamp(index, 0, dst.Mods.Count);
 		if (dst == src && index == old) return false;
@@ -829,7 +853,7 @@ sealed class SettingsDocument
 		return true;
 	}
 
-	// index = position in Categories to insert before; the TOP OF FILE section always stays first
+	// index = position in Categories to insert before; the TOP OF FILE section always stays first, and what stays last comes after all others
 	public bool MoveCategory(string categoryKey, int index)
 	{
 		var (prefix, cats, footer) = Segment();
@@ -838,7 +862,9 @@ sealed class SettingsDocument
 		int old = cats.IndexOf(seg);
 		cats.RemoveAt(old);
 		if (index > old) index--;
-		index = Math.Clamp(index, cats.Count > 0 && cats[0].Implicit ? 1 : 0, cats.Count);
+		int last = cats.FindIndex(c => c.StaysLast);   // (there they begin)
+		if (last < 0) last = cats.Count;
+		index = seg.StaysLast ? Math.Clamp(index, last, cats.Count) : Math.Clamp(index, cats.Count > 0 && cats[0].Implicit ? 1 : 0, last);
 		if (index == old) return false;
 		seg.Moved = true;
 		cats.Insert(index, seg);
@@ -848,7 +874,8 @@ sealed class SettingsDocument
 
 	public enum SortMode { Everything, Categories, Mods, EverythingDescending }
 
-	// A-Z by title. TOP OF FILE stays first and keepLastKey (BROKEN) stays last; ties keep their order.
+	// A-Z by title. TOP OF FILE stays first and keepLastKey (BROKEN) stays last, only before what stays last by itself. There
+	// the mods are left alone as well: the user's own are in front of the others. Ties keep their order.
 	public int Sort(SortMode mode, string keepLastKey)
 	{
 		var (prefix, cats, footer) = Segment();
@@ -857,7 +884,7 @@ sealed class SettingsDocument
 		int changed = 0;
 		if (mode != SortMode.Categories)
 		{
-			foreach (var c in cats.Where(c => !c.Implicit))
+			foreach (var c in cats.Where(c => !c.Implicit && !c.StaysLast))
 			{
 				var sorted = desc ? c.Mods.OrderByDescending(m => m.Mod.DisplayTitle, cmp).ToList() : c.Mods.OrderBy(m => m.Mod.DisplayTitle, cmp).ToList();
 				for (int i = 0; i < sorted.Count; i++)
@@ -869,7 +896,7 @@ sealed class SettingsDocument
 		if (mode != SortMode.Mods)
 		{
 			var fixedFirst = cats.Where(c => c.Implicit).ToList();
-			var fixedLast = cats.Where(c => c.Key == keepLastKey).ToList();
+			var fixedLast = cats.Where(c => c.Key == keepLastKey && !c.StaysLast).Concat(cats.Where(c => c.StaysLast)).ToList();
 			var middle = cats.Except(fixedFirst).Except(fixedLast);
 			var sorted = fixedFirst.Concat(desc ? middle.OrderByDescending(c => c.Name, cmp) : middle.OrderBy(c => c.Name, cmp)).Concat(fixedLast).ToList();
 			for (int i = 0; i < sorted.Count; i++)
@@ -924,6 +951,34 @@ sealed class SettingsDocument
 		var off = AllMods.Where(m => m.Locked && m.State == ModState.Off).ToList();
 		if (off.Count > 0) SetModsActive(off, true);
 		return off.Select(m => m.DisplayTitle).ToList();
+	}
+
+	// ---- stays last -----------------------------------------------------------------------------
+
+	// A category with this line right under its header always comes after all others. It is for what only fills in where the user has no mod
+	// (a program that upscales every texture writes such a list): the first line for a file wins, so nothing of it may come before a mod,
+	// whatever category that is in. Like the lock it is a ## line, which the File Changer ignores.
+	public const string LastLine = "## MOD MANAGER: STAYS LAST - every other category comes before this one, so its mods win";
+
+	public static bool IsLastLine(string raw) =>
+		raw != null && raw.TrimStart().StartsWith("## MOD MANAGER: STAYS LAST", StringComparison.OrdinalIgnoreCase);
+
+	// Moves up what has come below such a category (an editor or another program has put it at the end of the file); returns the names.
+	// Nobody has asked for it, so nothing else in the list changes.
+	public List<string> KeepLast()
+	{
+		int first = Categories.FindIndex(c => c.StaysLast);
+		if (first < 0 || Categories.Skip(first).All(c => c.StaysLast)) return new();
+		var (prefix, cats, footer) = Segment();
+		var after = cats.Skip(first).ToList();
+		foreach (var c in after)
+		{
+			c.Moved = true;
+			var end = c.Mods.Count > 0 ? c.Tail : c.Head;   // the empty lines below it: they would pile up at the end of the file
+			if (c.StaysLast) while (end.Count > 0 && end[^1].Trim().Length == 0) end.RemoveAt(end.Count - 1);
+		}
+		Emit(prefix, cats.Take(first).Concat(after.Where(c => !c.StaysLast)).Concat(after.Where(c => c.StaysLast)).ToList(), footer, tidy: false);
+		return after.Where(c => !c.StaysLast).Select(c => c.Name).ToList();
 	}
 
 	// ---- AUTO FIX for mods older than the game (see StaleListCheck) ------------------------------

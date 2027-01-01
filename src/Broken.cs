@@ -477,7 +477,7 @@ static class Broken
 	{
 		var mod = HomeMod(doc, g);
 		var cat = mod?.Category ?? HomeCategory(doc, g);
-		if (cat == null) return false;   // that will be a new one, at the end of the list
+		if (cat == null) return other.Mod?.Category.StaysLast == true;   // that will be a new one, behind all others but those that stay last
 		int at = g.ModTitle != null && mod == null ? -1 : Place(doc, mod, cat, e);
 		return (at >= 0 ? at : NextMod(doc, g)?.Start ?? cat.End) <= other.Index;
 	}
@@ -505,7 +505,8 @@ static class Broken
 		if (Cat() == null && Mod() == null)
 		{
 			doc.AddCategory(g.CatName);
-			if (Cat() == null && doc.Categories.LastOrDefault(c => c.Key != CategoryName) is { } last) (g.CatKey, g.CatName) = (last.Key, last.DisplayName);
+			var others = doc.Categories.Where(c => c.Key != CategoryName);
+			if (Cat() == null && (others.LastOrDefault(c => !c.StaysLast) ?? others.LastOrDefault()) is { } last) (g.CatKey, g.CatName) = (last.Key, last.DisplayName);
 		}
 
 		if (g.ModTitle != null && Mod() == null)
