@@ -194,6 +194,9 @@ work for everyone else too.
 - **Refresh:** click **Refresh** (bottom of the mod list) or press F5 to re-read your settings.txt and files.
   If you replace settings.txt with a new copy, the manager picks it up by itself.
 - **Two mods change the same thing?** The higher one in the list wins. Drag the one you want above the other.
+- **Keep a category at the end:** for mods that should only fill in where you have no other mod, such as a big pack of
+  upscaled textures. Click **Open settings.txt** and put the line `## MOD MANAGER: STAYS LAST` right under the category's
+  header. Every other category then stays above it, new ones too.
 
 Your changes save automatically.
 

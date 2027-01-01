@@ -1,9 +1,25 @@
-# SWTOR Mod Manager 1.0.21
+# SWTOR Mod Manager 1.0.22
 
 > ⚠️ **Read `GETTING STARTED.md` before using the mod manager.** It covers setup, the right order to start
 > things in, and how to avoid breaking your game files.
 
-## What's new in 1.0.21
+## What's new in 1.0.22
+
+- **New: a category can always stay last.** When two mods change the same thing, the higher one in the list wins. So a
+  category that should only fill in where you have no other mod, such as a big pack of upscaled textures, belongs at the
+  end. Put this line right under its header in `settings.txt`, and it stays there:
+
+  `## MOD MANAGER: STAYS LAST`
+
+  - Every other category stays above it, new ones too, so their mods win.
+  - A mod that you move or import into it goes to its top, so it still wins over what was there. After that you can drag it
+    anywhere inside the category.
+  - **Sort** leaves the category and its mods alone.
+  - If another program or an editor puts something below it, the manager moves that above it and tells you in the console.
+- **Lists without this line work as before.**
+- The **Import** window no longer warns you that a line in such a category comes first, because there your import wins.
+
+## Also in 1.0.21
 
 - **Fix: the mod list jumped to the top when you switched a mod on or off.** It now stays where it is, also when you lock a
   mod, undo something or click **Refresh**. The list of lines on the right stays put too.
